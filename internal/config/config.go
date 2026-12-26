@@ -5,10 +5,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
+
+	"luminous/internal/model"
 )
 
 type ServerConfig struct {
@@ -36,22 +37,54 @@ type ReleaseConfig struct {
 	ChannelID string
 }
 
-// EduAPIConfig is the user-scoped MCP authorization backend.
-type EduAPIConfig struct {
-	URL           string
-	InternalToken string
+// SchoolTokens maps a school code to the service credential shared with that
+// school's EduApi. The address of the EduApi is the school's website.
+type SchoolTokens map[string]string
+
+const minSchoolTokenLength = 32
+
+// parseSchoolTokens reads "CODE:token,CODE:token". Unusable entries are skipped
+// and described by position, since any part of them may be a secret.
+func parseSchoolTokens(raw string) (SchoolTokens, []string) {
+	tokens := SchoolTokens{}
+	var problems []string
+	owners := map[string]string{}
+	for i, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		code, token, found := strings.Cut(entry, ":")
+		code, token = strings.ToUpper(strings.TrimSpace(code)), strings.TrimSpace(token)
+		if !found || !model.IsValidSchoolCode(code) {
+			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS entry %d is ignored: want CODE:token", i+1))
+			continue
+		}
+		if len(token) < minSchoolTokenLength {
+			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS entry %d is ignored: the token must have at least %d characters", i+1, minSchoolTokenLength))
+			continue
+		}
+		if _, exists := tokens[code]; exists {
+			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS entry %d is ignored: %s is already configured", i+1, code))
+			continue
+		}
+		if owner, reused := owners[token]; reused {
+			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS uses the same token for %s and %s; give each school its own", owner, code))
+		}
+		owners[token] = code
+		tokens[code] = token
+	}
+	if len(tokens) == 0 {
+		problems = append(problems, "Personal MCP keys are unavailable: LUMINOUS_SCHOOL_TOKENS has no usable entry")
+	}
+	return tokens, problems
 }
 
-// Check reports why personal MCP keys cannot be authorized with this config.
-func (c EduAPIConfig) Check() error {
-	u, err := url.Parse(c.URL)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return errors.New("LUMINOUS_EDUAPI_URL must be an https URL")
-	}
-	if len(c.InternalToken) < 32 {
-		return errors.New("LUMINOUS_INTERNAL_TOKEN must have at least 32 characters")
-	}
-	return nil
+// removedSettings are ignored. An operator who still sets one is told what to do.
+var removedSettings = []struct{ name, hint string }{
+	{"LUMINOUS_MCP_TOKEN", "/mcp serves public tools without a token"},
+	{"LUMINOUS_EDUAPI_URL", "the address now comes from the website of each school"},
+	{"LUMINOUS_INTERNAL_TOKEN", "use LUMINOUS_SCHOOL_TOKENS with one token per school"},
 }
 
 type RateLimitConfig struct {
@@ -60,27 +93,20 @@ type RateLimitConfig struct {
 }
 
 type AppConfig struct {
-	Server    ServerConfig
-	Auth      AuthConfig
-	Database  DatabaseConfig
-	Release   ReleaseConfig
-	RateLimit RateLimitConfig
-	EduAPI    EduAPIConfig
+	Server       ServerConfig
+	Auth         AuthConfig
+	Database     DatabaseConfig
+	Release      ReleaseConfig
+	RateLimit    RateLimitConfig
+	SchoolTokens SchoolTokens
 
-	mcpTokenSet bool
+	warnings []string
 }
 
 // Warnings lists settings that do not stop the server but disable or no longer
 // provide something the operator may rely on. It never contains secret values.
 func (c *AppConfig) Warnings() []string {
-	var warnings []string
-	if err := c.EduAPI.Check(); err != nil {
-		warnings = append(warnings, "Personal MCP keys are unavailable: "+err.Error())
-	}
-	if c.mcpTokenSet {
-		warnings = append(warnings, "LUMINOUS_MCP_TOKEN is no longer supported and is ignored; /mcp serves public tools without a token")
-	}
-	return warnings
+	return c.warnings
 }
 
 var bom = []byte{0xEF, 0xBB, 0xBF}
@@ -149,6 +175,13 @@ func LoadConfig() (*AppConfig, error) {
 		fileVals = make(map[string]string)
 	}
 
+	schoolTokens, warnings := parseSchoolTokens(getEnv(fileVals, "LUMINOUS_SCHOOL_TOKENS", ""))
+	for _, setting := range removedSettings {
+		if getEnv(fileVals, setting.name, "") != "" {
+			warnings = append(warnings, setting.name+" is no longer supported and is ignored; "+setting.hint)
+		}
+	}
+
 	cfg := &AppConfig{
 		Server: ServerConfig{
 			Port:           getEnvInt(fileVals, "LUMINOUS_SERVER_PORT", 8080),
@@ -175,11 +208,8 @@ func LoadConfig() (*AppConfig, error) {
 			Rate:  getEnvInt(fileVals, "LUMINOUS_RATE_LIMIT_RATE", 10),
 			Burst: getEnvInt(fileVals, "LUMINOUS_RATE_LIMIT_BURST", 30),
 		},
-		EduAPI: EduAPIConfig{
-			URL:           getEnv(fileVals, "LUMINOUS_EDUAPI_URL", ""),
-			InternalToken: getEnv(fileVals, "LUMINOUS_INTERNAL_TOKEN", ""),
-		},
-		mcpTokenSet: getEnv(fileVals, "LUMINOUS_MCP_TOKEN", "") != "",
+		SchoolTokens: schoolTokens,
+		warnings:     warnings,
 	}
 
 	switch cfg.Server.Mode {

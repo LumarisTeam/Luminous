@@ -9,11 +9,16 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"luminous/internal/config"
+	"luminous/internal/model"
+	"luminous/internal/repository"
 )
 
-// personalAPI reads user-authorized data from EduApi.
+// personalAPI reads user-authorized data from the EduApi of one school.
 type personalAPI struct {
-	baseURL      string
+	school       string
+	baseURL      string // ends in /v1
 	serviceToken string
 	client       *http.Client
 }
@@ -32,21 +37,60 @@ type upstreamError struct {
 
 func (e *upstreamError) Error() string { return fmt.Sprintf("EduApi returned HTTP %d", e.status) }
 
-// personalToken extracts a personal MCP key from an Authorization header. The
-// token is empty for anonymous access, which includes legacy non-lum_ tokens. It
+// personalKey is a personal MCP key: lum_mcp_<school code>.<id>.<secret>. The
+// code only selects the EduApi that verifies the key; it proves nothing itself.
+type personalKey struct{ token, school string }
+
+// parsePersonalKey extracts a personal MCP key from an Authorization header. The
+// key is empty for anonymous access, which includes legacy non-lum_ tokens. It
 // reports false when the header carries a lum_ token that cannot be a personal
 // MCP key, so that a misconfigured client gets an error instead of public tools.
-func personalToken(header string) (string, bool) {
+func parsePersonalKey(header string) (personalKey, bool) {
 	fields := strings.Fields(header)
-	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") && strings.HasPrefix(fields[1], "lum_mcp_") {
-		return fields[1], true
+	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") {
+		if rest, found := strings.CutPrefix(fields[1], "lum_mcp_"); found {
+			parts := strings.Split(rest, ".")
+			if len(parts) != 3 || !model.IsValidSchoolCode(parts[0]) || parts[1] == "" || parts[2] == "" {
+				return personalKey{}, false
+			}
+			return personalKey{token: fields[1], school: parts[0]}, true
+		}
 	}
 	for _, field := range fields {
 		if strings.HasPrefix(field, "lum_") {
-			return "", false
+			return personalKey{}, false
 		}
 	}
-	return "", true
+	return personalKey{}, true
+}
+
+// newPersonalAPI finds the EduApi of a school. The credential of one school is
+// never sent to another. An unknown school makes the key invalid; everything else
+// is a deployment problem, which leaves the key itself valid.
+func newPersonalAPI(ctx context.Context, repo repository.SchoolRepository, tokens config.SchoolTokens, client *http.Client, code string) (*personalAPI, error) {
+	unavailable := func(reason string) error {
+		slog.Error("Personal MCP keys are unavailable for this school", "school", code, "reason", reason)
+		return errors.New(reason)
+	}
+	school, err := repo.FindByCode(ctx, code)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, &upstreamError{status: http.StatusUnauthorized}
+	}
+	if err != nil {
+		return nil, unavailable("school lookup failed: " + err.Error())
+	}
+	if !school.Enabled {
+		return nil, unavailable("school is disabled")
+	}
+	token := tokens[code]
+	if token == "" {
+		return nil, unavailable("LUMINOUS_SCHOOL_TOKENS has no token for it")
+	}
+	baseURL, err := base(school.Website)
+	if err != nil || !strings.HasPrefix(baseURL, "https://") {
+		return nil, unavailable("website is not an https URL")
+	}
+	return &personalAPI{school: code, baseURL: baseURL, serviceToken: token, client: client}, nil
 }
 
 func unauthorized(w http.ResponseWriter) {
@@ -78,7 +122,7 @@ func (p *personalAPI) introspect(ctx context.Context, token string) (authorizati
 	if err != nil {
 		return auth, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/internal/mcp/introspect", strings.NewReader(string(payload)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/internal/mcp/introspect", strings.NewReader(string(payload)))
 	if err != nil {
 		return auth, err
 	}
@@ -87,7 +131,7 @@ func (p *personalAPI) introspect(ctx context.Context, token string) (authorizati
 		return authorization{}, err
 	}
 	if auth.Grant == "" {
-		slog.Error("EduApi introspection response has no grant")
+		slog.Error("EduApi introspection response has no grant", "school", p.school)
 		return authorization{}, errors.New("introspection response has no grant")
 	}
 	return auth, nil
@@ -95,7 +139,7 @@ func (p *personalAPI) introspect(ctx context.Context, token string) (authorizati
 
 func (p *personalAPI) read(ctx context.Context, resource, grant string) (map[string]any, error) {
 	unavailable := errors.New("数据服务暂时不可用，请稍后重试")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.baseURL+"/v1/internal/me/"+resource, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.baseURL+"/internal/me/"+resource, nil)
 	if err != nil {
 		return nil, unavailable
 	}
@@ -128,14 +172,14 @@ func (p *personalAPI) do(req *http.Request, limit int64, out any) error {
 	req.Header.Set("X-Luminous-Service", p.serviceToken)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		slog.Error("EduApi request failed", "path", req.URL.Path, "error", err)
+		slog.Error("EduApi request failed", "school", p.school, "path", req.URL.Path, "error", err)
 		return err
 	}
 	defer resp.Body.Close()
 	body := json.NewDecoder(io.LimitReader(resp.Body, limit))
 	if resp.StatusCode == http.StatusOK {
 		if err := body.Decode(out); err != nil {
-			slog.Error("EduApi returned invalid JSON", "path", req.URL.Path)
+			slog.Error("EduApi returned invalid JSON", "school", p.school, "path", req.URL.Path)
 			return errors.New("invalid EduApi response")
 		}
 		return nil
@@ -146,9 +190,9 @@ func (p *personalAPI) do(req *http.Request, limit int64, out any) error {
 	_ = body.Decode(&detail) // the code is optional; the status decides
 	switch {
 	case resp.StatusCode == http.StatusForbidden && detail.Error == "service_unauthorized":
-		slog.Error("EduApi rejected the service credential, check that LUMINOUS_INTERNAL_TOKEN matches on both services", "path", req.URL.Path)
+		slog.Error("EduApi rejected the service credential, check that its LUMINOUS_INTERNAL_TOKEN equals the token for this school in LUMINOUS_SCHOOL_TOKENS", "school", p.school, "path", req.URL.Path)
 	case resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusConflict && detail.Error != "insufficient_scope":
-		slog.Warn("EduApi returned an unexpected status", "path", req.URL.Path, "status", resp.StatusCode)
+		slog.Warn("EduApi returned an unexpected status", "school", p.school, "path", req.URL.Path, "status", resp.StatusCode)
 	}
 	return &upstreamError{status: resp.StatusCode, code: detail.Error, retryAfter: resp.Header.Get("Retry-After")}
 }

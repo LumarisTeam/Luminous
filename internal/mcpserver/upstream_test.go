@@ -3,7 +3,10 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,7 +23,7 @@ import (
 
 const (
 	testService = "01234567890123456789012345678901"
-	testKey     = "lum_mcp_user-secret"
+	testKey     = "lum_mcp_XAUAT.id.user-secret"
 	testGrant   = "lum_grant_secret"
 	listTools   = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
 	callExams   = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_exam_arrangements","arguments":{}}}`
@@ -43,7 +46,8 @@ func upstreamHandler(t *testing.T, budget time.Duration, upstream http.HandlerFu
 	t.Cleanup(server.Close)
 	client := server.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return newHandler(nil, config.ReleaseConfig{}, config.EduAPIConfig{URL: server.URL, InternalToken: testService}, client, budget)
+	return newHandler(schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: server.URL + "/v1", Enabled: true}}},
+		config.ReleaseConfig{}, config.SchoolTokens{"XAUAT": testService}, client, budget)
 }
 
 func captureLogs(t *testing.T) *bytes.Buffer {
@@ -119,15 +123,21 @@ func TestAuthorizationHeaderForms(t *testing.T) {
 		status         int
 		introspections int32
 	}{
-		{"Bearer lum_mcp_a", 200, 1},
-		{"bearer lum_mcp_a", 200, 1},
-		{"BEARER   lum_mcp_a  ", 200, 1},
-		{"Bearer\tlum_mcp_a", 200, 1},
+		{"Bearer lum_mcp_XAUAT.a.b", 200, 1},
+		{"bearer lum_mcp_XAUAT.a.b", 200, 1},
+		{"BEARER   lum_mcp_XAUAT.a.b  ", 200, 1},
+		{"Bearer\tlum_mcp_XAUAT.a.b", 200, 1},
 		{"Bearer lum_cal_a", 401, 0},
+		{"Bearer lum_mcp_a.b", 401, 0},
+		{"Bearer lum_mcp_xauat.a.b", 401, 0},
+		{"Bearer lum_mcp_XAUAT.a", 401, 0},
+		{"Bearer lum_mcp_XAUAT..b", 401, 0},
+		{"Bearer lum_mcp_XAUAT.a.b.c", 401, 0},
+		{"Bearer lum_mcp_.a.b", 401, 0},
 		{"Bearer lum_session_a", 401, 0},
-		{"Bearer Bearer lum_mcp_a", 401, 0},
-		{"Basic lum_mcp_a", 401, 0},
-		{"lum_mcp_a", 401, 0},
+		{"Bearer Bearer lum_mcp_XAUAT.a.b", 401, 0},
+		{"Basic lum_mcp_XAUAT.a.b", 401, 0},
+		{"lum_mcp_XAUAT.a.b", 401, 0},
 		{"Bearer old-global-token", 200, 0},
 		{"Bearer", 200, 0},
 		{"", 200, 0},
@@ -139,7 +149,7 @@ func TestAuthorizationHeaderForms(t *testing.T) {
 				introspections.Add(1)
 				var body struct{ Token string }
 				json.NewDecoder(r.Body).Decode(&body)
-				if body.Token != "lum_mcp_a" {
+				if body.Token != "lum_mcp_XAUAT.a.b" {
 					t.Errorf("introspected token %q", body.Token)
 				}
 				io.WriteString(w, validAuth)
@@ -254,14 +264,125 @@ func TestOneDeadlineCoversAllUpstreamCalls(t *testing.T) {
 type schoolRepo struct {
 	repository.SchoolRepository
 	schools []*model.School
+	err     error
 }
 
 func (r schoolRepo) FindEnabled(context.Context) ([]*model.School, error) { return r.schools, nil }
 
+func (r schoolRepo) FindByCode(_ context.Context, code string) (*model.School, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	for _, s := range r.schools {
+		if s.Code == code {
+			return s, nil
+		}
+	}
+	return nil, repository.ErrNotFound
+}
+
+// Each key, and each service credential, must reach only its own school.
+func TestKeysAreRoutedToTheirOwnSchool(t *testing.T) {
+	tokens := config.SchoolTokens{"XAUAT": strings.Repeat("x", 32), "NW-PU_1": strings.Repeat("n", 32)}
+	var schools []*model.School
+	pool := x509.NewCertPool()
+	hits := map[string]*atomic.Int32{}
+	// Production registers websites both with and without /v1.
+	for code, suffix := range map[string]string{"XAUAT": "/v1", "NW-PU_1": ""} {
+		hits[code] = &atomic.Int32{}
+		grant := "lum_grant_" + code
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits[code].Add(1)
+			if r.Header.Get("X-Luminous-Service") != tokens[code] {
+				t.Errorf("%s received the credential of another school", code)
+			}
+			switch r.URL.Path {
+			case "/v1/internal/mcp/introspect":
+				var body struct{ Token string }
+				json.NewDecoder(r.Body).Decode(&body)
+				if body.Token != "lum_mcp_"+code+".id.secret" {
+					t.Errorf("%s received the key %q", code, body.Token)
+				}
+				io.WriteString(w, `{"scopes":["exams:read"],"grant":"`+grant+`"}`)
+			case "/v1/internal/me/exams":
+				if r.Header.Get("Authorization") != "Bearer "+grant {
+					t.Errorf("%s received a wrong grant", code)
+				}
+				io.WriteString(w, `{"syncedAt":"2026-12-26T00:00:00Z","data":["`+code+`"]}`)
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+			}
+		}))
+		t.Cleanup(server.Close)
+		pool.AddCert(server.Certificate())
+		schools = append(schools, &model.School{Code: code, Website: server.URL + suffix, Enabled: true})
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+	handler := newHandler(schoolRepo{schools: schools}, config.ReleaseConfig{}, tokens, client, requestBudget)
+	for code := range tokens {
+		for _, count := range hits {
+			count.Store(0)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, mcpRequest(callExams, "Bearer lum_mcp_"+code+".id.secret"))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), code) {
+			t.Fatalf("%s: got %d %s", code, w.Code, w.Body)
+		}
+		for other, count := range hits {
+			if want := map[bool]int32{true: 2, false: 0}[other == code]; count.Load() != want {
+				t.Errorf("key of %s: %s got %d requests, want %d", code, other, count.Load(), want)
+			}
+		}
+	}
+}
+
+func TestKeysOfUnusableSchoolsAreRejectedWithoutAnUpstreamCall(t *testing.T) {
+	school := func(website string, enabled bool) schoolRepo {
+		return schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: website, Enabled: enabled}}}
+	}
+	configured := config.SchoolTokens{"XAUAT": testService}
+	tests := []struct {
+		name    string
+		repo    schoolRepo
+		tokens  config.SchoolTokens
+		want    int
+		wantLog string
+	}{
+		{"unknown", schoolRepo{}, configured, 401, ""},
+		{"disabled", school("https://eduapi.example", false), configured, 503, "disabled"},
+		{"no token", school("https://eduapi.example", true), config.SchoolTokens{"NWPU": testService}, 503, "LUMINOUS_SCHOOL_TOKENS"},
+		{"not https", school("http://eduapi.example/v1", true), configured, 503, "https"},
+		{"no website", school("", true), configured, 503, "https"},
+		{"database down", schoolRepo{err: errors.New("connection refused")}, configured, 503, "connection refused"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				t.Errorf("unexpected request to %s", r.URL)
+				return nil, errors.New("blocked")
+			})}
+			w := httptest.NewRecorder()
+			newHandler(tt.repo, config.ReleaseConfig{}, tt.tokens, client, requestBudget).ServeHTTP(w, mcpRequest(listTools, "Bearer "+testKey))
+			if w.Code != tt.want {
+				t.Fatalf("got %d %s, want %d", w.Code, w.Body, tt.want)
+			}
+			if !strings.Contains(logs.String(), tt.wantLog) || (tt.wantLog == "" && logs.Len() > 0) {
+				t.Errorf("log %q, want %q", logs, tt.wantLog)
+			}
+			assertNoSecrets(t, logs.String()+w.Body.String())
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestListSchoolsReturnsAnObject(t *testing.T) {
 	for name, schools := range map[string][]*model.School{"schools": {{Code: "XAUAT"}}, "empty": nil} {
 		t.Run(name, func(t *testing.T) {
-			handler := NewHandler(schoolRepo{schools: schools}, config.ReleaseConfig{}, config.EduAPIConfig{})
+			handler := NewHandler(schoolRepo{schools: schools}, config.ReleaseConfig{}, nil)
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, mcpRequest(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_schools","arguments":{}}}`, ""))
 			var response struct {

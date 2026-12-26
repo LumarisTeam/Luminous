@@ -45,8 +45,7 @@ COPY --from=builder --chown=65534:65534 /build/luminous .
 # Auth:
 #   LUMINOUS_AUTH_ADMIN_TOKEN=<your-secret-token>
 # User-scoped MCP keys:
-#   LUMINOUS_EDUAPI_URL=https://<eduapi-host>
-#   LUMINOUS_INTERNAL_TOKEN=<same-secret-as-eduapi, at least 32 characters>
+#   LUMINOUS_SCHOOL_TOKENS=<school-code>:<LUMINOUS_INTERNAL_TOKEN of its EduApi>,...
 # Database:
 #   LUMINOUS_DATABASE_DSN=postgresql://user:password@host:port/dbname
 #   LUMINOUS_DATABASE_POOL_MAX_CONNS=20

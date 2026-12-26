@@ -26,30 +26,28 @@ const requestBudget = 8 * time.Second
 
 const maxRequestBody = 1 << 20 // 1 MB
 
-func NewHandler(repo repository.SchoolRepository, release config.ReleaseConfig, eduAPI config.EduAPIConfig) http.Handler {
+func NewHandler(repo repository.SchoolRepository, release config.ReleaseConfig, tokens config.SchoolTokens) http.Handler {
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return newHandler(repo, release, eduAPI, client, requestBudget)
+	return newHandler(repo, release, tokens, client, requestBudget)
 }
 
-func newHandler(repo repository.SchoolRepository, release config.ReleaseConfig, eduAPI config.EduAPIConfig, client *http.Client, budget time.Duration) http.Handler {
-	personal := &personalAPI{baseURL: strings.TrimRight(eduAPI.URL, "/"), serviceToken: eduAPI.InternalToken, client: client}
-	unavailable := eduAPI.Check()
+func newHandler(repo repository.SchoolRepository, release config.ReleaseConfig, tokens config.SchoolTokens, client *http.Client, budget time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		deadline := time.Now().Add(budget)
 		var auth authorization
-		token, ok := personalToken(r.Header.Get("Authorization"))
+		var personal *personalAPI
+		key, ok := parsePersonalKey(r.Header.Get("Authorization"))
 		if !ok {
 			unauthorized(w)
 			return
 		}
-		if token != "" {
-			if unavailable != nil {
-				http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
-				return
-			}
+		if key.token != "" {
 			ctx, cancel := context.WithDeadline(r.Context(), deadline)
 			var err error
-			auth, err = personal.introspect(ctx, token)
+			personal, err = newPersonalAPI(ctx, repo, tokens, client, key.school)
+			if err == nil {
+				auth, err = personal.introspect(ctx, key.token)
+			}
 			cancel()
 			if err != nil {
 				writeAuthError(w, err)

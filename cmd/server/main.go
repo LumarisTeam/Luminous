@@ -48,7 +48,7 @@ func main() {
 	schoolHandler := handler.NewSchoolHandler(pgRepo)
 	adminHandler := handler.NewAdminHandler(pgRepo)
 	appHandler := handler.NewAppHandler(cfg.Release)
-	mcpHandler := mcpserver.NewHandler(pgRepo, cfg.Release, cfg.EduAPI)
+	mcpHandler := mcpserver.NewHandler(pgRepo, cfg.Release, cfg.SchoolTokens)
 
 	r, err := router.SetupRouter(schoolHandler, adminHandler, appHandler,
 		cfg.Auth.AdminToken, cfg.Server.CORSOrigin,

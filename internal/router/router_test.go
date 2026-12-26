@@ -19,7 +19,7 @@ func testRouter(t *testing.T) http.Handler {
 	gin.SetMode(gin.TestMode)
 	t.Cleanup(middleware.StopRateLimiter)
 	r, err := SetupRouter(handler.NewSchoolHandler(nil), handler.NewAdminHandler(nil), handler.NewAppHandler(config.ReleaseConfig{}),
-		"admin", "", 100, 100, "", mcpserver.NewHandler(nil, config.ReleaseConfig{}, config.EduAPIConfig{}))
+		"admin", "", 100, 100, "", mcpserver.NewHandler(nil, config.ReleaseConfig{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestMCPAuthorizationThroughRouter(t *testing.T) {
 		{"trailing slash", "/mcp/", "", 200},
 		{"legacy global token", "/mcp", "Bearer old-global-token", 200},
 		{"calendar key", "/mcp", "Bearer lum_cal_a", 401},
-		{"personal key without backend", "/mcp", "bearer lum_mcp_a", 503},
+		{"malformed personal key", "/mcp", "bearer lum_mcp_a", 401},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

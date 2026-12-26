@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ const testInternalToken = "01234567890123456789012345678901"
 func loadFrom(t *testing.T, envFile string) *AppConfig {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	for _, name := range []string{"LUMINOUS_SERVER_MODE", "LUMINOUS_EDUAPI_URL", "LUMINOUS_INTERNAL_TOKEN", "LUMINOUS_MCP_TOKEN"} {
+	for _, name := range []string{"LUMINOUS_SERVER_MODE", "LUMINOUS_SCHOOL_TOKENS", "LUMINOUS_EDUAPI_URL", "LUMINOUS_INTERNAL_TOKEN", "LUMINOUS_MCP_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	if err := os.WriteFile(".env", []byte("LUMINOUS_AUTH_ADMIN_TOKEN=admin\n"+envFile), 0o600); err != nil {
@@ -24,10 +25,11 @@ func loadFrom(t *testing.T, envFile string) *AppConfig {
 	return cfg
 }
 
-func TestEduAPIConfigIsReadFromEnvFile(t *testing.T) {
-	cfg := loadFrom(t, "LUMINOUS_EDUAPI_URL=https://eduapi.example\nLUMINOUS_INTERNAL_TOKEN="+testInternalToken+"\n")
-	if cfg.EduAPI != (EduAPIConfig{URL: "https://eduapi.example", InternalToken: testInternalToken}) {
-		t.Fatal("values in .env were ignored")
+func TestSchoolTokensAreReadFromEnvFile(t *testing.T) {
+	other := strings.Repeat("y", 32)
+	cfg := loadFrom(t, "LUMINOUS_SCHOOL_TOKENS= xauat:"+testInternalToken+" , NW-PU_1:"+other+",\n")
+	if !maps.Equal(cfg.SchoolTokens, SchoolTokens{"XAUAT": testInternalToken, "NW-PU_1": other}) {
+		t.Fatalf("got %d schools, want both with their own token", len(cfg.SchoolTokens))
 	}
 	if warnings := cfg.Warnings(); len(warnings) != 0 {
 		t.Fatalf("unexpected warnings %v", warnings)
@@ -35,23 +37,36 @@ func TestEduAPIConfigIsReadFromEnvFile(t *testing.T) {
 }
 
 func TestUnusableSettingsAreWarnedAbout(t *testing.T) {
-	tests := []struct{ name, env, want string }{
-		{"missing", "", "LUMINOUS_EDUAPI_URL"},
-		{"not https", "LUMINOUS_EDUAPI_URL=http://eduapi.example\nLUMINOUS_INTERNAL_TOKEN=" + testInternalToken, "LUMINOUS_EDUAPI_URL"},
-		{"no host", "LUMINOUS_EDUAPI_URL=https://\nLUMINOUS_INTERNAL_TOKEN=" + testInternalToken, "LUMINOUS_EDUAPI_URL"},
-		{"missing token", "LUMINOUS_EDUAPI_URL=https://eduapi.example", "LUMINOUS_INTERNAL_TOKEN"},
-		{"short token", "LUMINOUS_EDUAPI_URL=https://eduapi.example\nLUMINOUS_INTERNAL_TOKEN=short-value", "LUMINOUS_INTERNAL_TOKEN"},
-		{"removed setting", "LUMINOUS_EDUAPI_URL=https://eduapi.example\nLUMINOUS_INTERNAL_TOKEN=" + testInternalToken + "\nLUMINOUS_MCP_TOKEN=old-value", "LUMINOUS_MCP_TOKEN"},
+	valid := "XAUAT:" + testInternalToken
+	tests := []struct {
+		name, env string
+		schools   int
+		want      []string
+	}{
+		{"missing", "", 0, []string{"no usable entry"}},
+		{"token without code", "LUMINOUS_SCHOOL_TOKENS=" + testInternalToken, 0, []string{"entry 1", "no usable entry"}},
+		{"invalid code", "LUMINOUS_SCHOOL_TOKENS=" + valid + ",A.B:" + testInternalToken, 1, []string{"entry 2"}},
+		{"short token", "LUMINOUS_SCHOOL_TOKENS=" + valid + ",NWPU:short-value", 1, []string{"entry 2"}},
+		{"duplicate code", "LUMINOUS_SCHOOL_TOKENS=" + valid + ",xauat:" + strings.Repeat("y", 32), 1, []string{"already configured"}},
+		{"shared token", "LUMINOUS_SCHOOL_TOKENS=" + valid + ",NWPU:" + testInternalToken, 2, []string{"XAUAT and NWPU"}},
+		{"removed settings", "LUMINOUS_SCHOOL_TOKENS=" + valid + "\nLUMINOUS_MCP_TOKEN=old-value\nLUMINOUS_EDUAPI_URL=https://eduapi.example\nLUMINOUS_INTERNAL_TOKEN=old-value", 1,
+			[]string{"LUMINOUS_MCP_TOKEN", "LUMINOUS_EDUAPI_URL", "LUMINOUS_INTERNAL_TOKEN"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			warnings := loadFrom(t, tt.env).Warnings()
-			if len(warnings) != 1 || !strings.Contains(warnings[0], tt.want) {
-				t.Fatalf("got %v, want one about %s", warnings, tt.want)
+			cfg := loadFrom(t, tt.env)
+			warnings := cfg.Warnings()
+			if len(warnings) != len(tt.want) || len(cfg.SchoolTokens) != tt.schools {
+				t.Fatalf("got %d schools and %v, want %d and %v", len(cfg.SchoolTokens), warnings, tt.schools, tt.want)
 			}
-			for _, value := range []string{testInternalToken, "short-value", "old-value"} {
-				if strings.Contains(warnings[0], value) {
-					t.Errorf("warning contains a configured secret: %s", warnings[0])
+			for i, warning := range warnings {
+				if !strings.Contains(warning, tt.want[i]) {
+					t.Errorf("got %q, want %q", warning, tt.want[i])
+				}
+				for _, value := range []string{testInternalToken, strings.Repeat("y", 32), "short-value", "old-value"} {
+					if strings.Contains(warning, value) {
+						t.Errorf("warning contains a configured secret: %s", warning)
+					}
 				}
 			}
 		})

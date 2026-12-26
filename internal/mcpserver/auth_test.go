@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"luminous/internal/config"
+	"luminous/internal/model"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +10,7 @@ import (
 )
 
 func TestPublicToolsExcludePersonalAndLegacyCookieTools(t *testing.T) {
-	handler := NewHandler(nil, config.ReleaseConfig{}, config.EduAPIConfig{})
+	handler := NewHandler(nil, config.ReleaseConfig{}, nil)
 	for _, token := range []string{"", "old-global-token"} {
 		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 		r.Header.Set("Content-Type", "application/json")
@@ -31,9 +32,10 @@ func TestPublicToolsExcludePersonalAndLegacyCookieTools(t *testing.T) {
 }
 func TestPersonalKeyFailsClosedWhenAuthorizationUnconfigured(t *testing.T) {
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{}`))
-	r.Header.Set("Authorization", "Bearer lum_mcp_invalid")
+	r.Header.Set("Authorization", "Bearer lum_mcp_XAUAT.id.secret")
 	w := httptest.NewRecorder()
-	NewHandler(nil, config.ReleaseConfig{}, config.EduAPIConfig{}).ServeHTTP(w, r)
+	repo := schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: "https://eduapi.example", Enabled: true}}}
+	NewHandler(repo, config.ReleaseConfig{}, nil).ServeHTTP(w, r)
 	if w.Code != 503 {
 		t.Fatalf("got %d", w.Code)
 	}
@@ -60,10 +62,10 @@ func TestMcpKeyScopesAndSeparateDownstreamGrant(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	handler := newHandler(nil, config.ReleaseConfig{}, config.EduAPIConfig{URL: upstream.URL, InternalToken: service}, upstream.Client(), requestBudget)
+	handler := newHandler(schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: upstream.URL, Enabled: true}}}, config.ReleaseConfig{}, config.SchoolTokens{"XAUAT": service}, upstream.Client(), requestBudget)
 	call := func(body string) string {
 		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer lum_mcp_test")
+		r.Header.Set("Authorization", "Bearer lum_mcp_XAUAT.id.secret")
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Accept", "application/json, text/event-stream")
 		w := httptest.NewRecorder()

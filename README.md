@@ -138,7 +138,7 @@ Luminous/
 | 文件 | 说明 |
 |------|------|
 | `internal/mcpserver/server.go` | 基于官方 Go SDK 的 Streamable HTTP MCP Server。挂载 `/mcp`，公开提供学校和 App 信息工具，个人课程和考试工具按用户密钥的权限注册。 |
-| `internal/mcpserver/personal.go` | 解析用户密钥，向 EduApi 校验并读取已同步的个人数据。 |
+| `internal/mcpserver/personal.go` | 解析用户密钥，按其中的学校代码找到该校的 EduApi，校验密钥并读取已同步的个人数据。 |
 | `skill/skill.go` | `Tool` 接口定义（`Definition()` + `Execute()`）及 MCP 工具元数据类型：`ToolDef`、`InputSchema`、`PropertyDef`。 |
 | `skill/registry.go` | 线程安全的工具注册表。`Register()` 防重复、`Get()` 按名查找、`List()` 返回全部工具定义。 |
 | `httpclient/client.go` | 轻量 HTTP 客户端。支持可选 Bearer Token、可配置超时、context 控制。错误信息仅包含 HTTP 状态码，不泄露响应体。 |
@@ -177,10 +177,17 @@ Luminous/
 
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
-| `LUMINOUS_EDUAPI_URL` | `""` | EduApi 地址，必须是 https，不带 `/v1` |
-| `LUMINOUS_INTERNAL_TOKEN` | `""` | 与 EduApi 相同的服务凭据，随机生成，至少 32 字符 |
+| `LUMINOUS_SCHOOL_TOKENS` | `""` | 各学校 EduApi 的服务凭据，格式为 `学校代码:凭据`，用逗号分隔，例如 `XAUAT:<凭据>,NWPU:<凭据>`。凭据随机生成，至少 32 字符，不含逗号，每个学校单独一份 |
 
-任一项缺失或不合格时，启动日志会给出警告，个人密钥请求返回 503，公开工具不受影响。
+密钥格式为 `lum_mcp_<学校代码>.<id>.<secret>`。Luminous 按学校代码查学校表，把密钥交给该校 `website` 对应的 EduApi 校验。`website` 必须是 https，带不带 `/v1` 都可以。
+
+接入一所学校：
+
+1. 部署该校的 EduApi，设置 `SCHOOL_CODE` 和 `LUMINOUS_INTERNAL_TOKEN`。
+2. 在学校表中登记并启用，`website` 填该 EduApi 的公网地址。
+3. 在 `LUMINOUS_SCHOOL_TOKENS` 中加入 `<SCHOOL_CODE>:<该校的 LUMINOUS_INTERNAL_TOKEN>`，重启 Luminous。
+
+凭据缺失或不合格时，启动日志会给出警告。学校没有凭据、已停用或地址不是 https 时，该校的个人密钥请求返回 503，其他学校和公开工具不受影响。
 
 ### 数据库配置
 
@@ -513,12 +520,12 @@ go fmt ./...
 
 | 状态码 | 含义 |
 |--------|------|
-| 401 | 密钥无效、已撤销或已过期，或者 `lum_` 密钥的类型、格式不对（例如日历密钥） |
+| 401 | 密钥无效、已撤销或已过期，学校代码不存在，或者 `lum_` 密钥的类型、格式不对（例如日历密钥） |
 | 413 | 请求体超过 1MB |
 | 429 | 请求过多，按 `Retry-After` 等待 |
-| 503 | 授权服务未配置或暂时不可用，密钥本身可能仍有效，可稍后重试 |
+| 503 | 该校的授权服务未配置、已停用或暂时不可用，密钥本身可能仍有效，可稍后重试 |
 
-`LUMINOUS_MCP_TOKEN` 已移除，不再保护 `/mcp`；仍设置时启动日志会警告。携带其他非 `lum_` 开头的旧 Token 按匿名访问处理。一次请求内访问授权服务和数据的总时限为 8 秒。
+`LUMINOUS_MCP_TOKEN` 已移除，不再保护 `/mcp`。`LUMINOUS_EDUAPI_URL` 和 `LUMINOUS_INTERNAL_TOKEN` 由学校表和 `LUMINOUS_SCHOOL_TOKENS` 取代。仍设置这三项时启动日志会警告。携带其他非 `lum_` 开头的旧 Token 按匿名访问处理。一次请求内访问授权服务和数据的总时限为 8 秒。
 
 ### 客户端配置
 
