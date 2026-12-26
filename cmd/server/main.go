@@ -30,6 +30,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	for _, warning := range cfg.Warnings() {
+		slog.Warn(warning)
+	}
+
 	gin.SetMode(cfg.Server.Mode)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -44,12 +48,12 @@ func main() {
 	schoolHandler := handler.NewSchoolHandler(pgRepo)
 	adminHandler := handler.NewAdminHandler(pgRepo)
 	appHandler := handler.NewAppHandler(cfg.Release)
-	mcpHandler := mcpserver.NewHandler(pgRepo, cfg.Release)
+	mcpHandler := mcpserver.NewHandler(pgRepo, cfg.Release, cfg.EduAPI)
 
 	r, err := router.SetupRouter(schoolHandler, adminHandler, appHandler,
 		cfg.Auth.AdminToken, cfg.Server.CORSOrigin,
 		cfg.RateLimit.Rate, cfg.RateLimit.Burst,
-		cfg.Server.TrustedProxies, mcpHandler, cfg.Auth.MCPToken)
+		cfg.Server.TrustedProxies, mcpHandler)
 	if err != nil {
 		slog.Error("Failed to setup router", "error", err)
 		os.Exit(1)

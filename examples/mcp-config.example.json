@@ -3,7 +3,7 @@
     "luminous": {
       "url": "http://localhost:8080/mcp",
       "headers": {
-        "Authorization": "Bearer your-mcp-secret-token"
+        "Authorization": "Bearer lum_mcp_replace-with-your-key"
       }
     }
   }

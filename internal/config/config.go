@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -21,7 +22,6 @@ type ServerConfig struct {
 
 type AuthConfig struct {
 	AdminToken string
-	MCPToken   string
 }
 
 type DatabaseConfig struct {
@@ -36,6 +36,24 @@ type ReleaseConfig struct {
 	ChannelID string
 }
 
+// EduAPIConfig is the user-scoped MCP authorization backend.
+type EduAPIConfig struct {
+	URL           string
+	InternalToken string
+}
+
+// Check reports why personal MCP keys cannot be authorized with this config.
+func (c EduAPIConfig) Check() error {
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return errors.New("LUMINOUS_EDUAPI_URL must be an https URL")
+	}
+	if len(c.InternalToken) < 32 {
+		return errors.New("LUMINOUS_INTERNAL_TOKEN must have at least 32 characters")
+	}
+	return nil
+}
+
 type RateLimitConfig struct {
 	Rate  int
 	Burst int
@@ -47,6 +65,22 @@ type AppConfig struct {
 	Database  DatabaseConfig
 	Release   ReleaseConfig
 	RateLimit RateLimitConfig
+	EduAPI    EduAPIConfig
+
+	mcpTokenSet bool
+}
+
+// Warnings lists settings that do not stop the server but disable or no longer
+// provide something the operator may rely on. It never contains secret values.
+func (c *AppConfig) Warnings() []string {
+	var warnings []string
+	if err := c.EduAPI.Check(); err != nil {
+		warnings = append(warnings, "Personal MCP keys are unavailable: "+err.Error())
+	}
+	if c.mcpTokenSet {
+		warnings = append(warnings, "LUMINOUS_MCP_TOKEN is no longer supported and is ignored; /mcp serves public tools without a token")
+	}
+	return warnings
 }
 
 var bom = []byte{0xEF, 0xBB, 0xBF}
@@ -126,7 +160,6 @@ func LoadConfig() (*AppConfig, error) {
 		},
 		Auth: AuthConfig{
 			AdminToken: getEnv(fileVals, "LUMINOUS_AUTH_ADMIN_TOKEN", ""),
-			MCPToken:   getEnv(fileVals, "LUMINOUS_MCP_TOKEN", ""),
 		},
 		Database: DatabaseConfig{
 			DSN:          getEnv(fileVals, "LUMINOUS_DATABASE_DSN", ""),
@@ -142,6 +175,11 @@ func LoadConfig() (*AppConfig, error) {
 			Rate:  getEnvInt(fileVals, "LUMINOUS_RATE_LIMIT_RATE", 10),
 			Burst: getEnvInt(fileVals, "LUMINOUS_RATE_LIMIT_BURST", 30),
 		},
+		EduAPI: EduAPIConfig{
+			URL:           getEnv(fileVals, "LUMINOUS_EDUAPI_URL", ""),
+			InternalToken: getEnv(fileVals, "LUMINOUS_INTERNAL_TOKEN", ""),
+		},
+		mcpTokenSet: getEnv(fileVals, "LUMINOUS_MCP_TOKEN", "") != "",
 	}
 
 	switch cfg.Server.Mode {

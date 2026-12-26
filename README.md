@@ -96,7 +96,7 @@ Luminous/
 
 | 文件 | 说明 |
 |------|------|
-| `config/config.go` | 定义 `AppConfig` 全局配置结构体（含 `ServerConfig`、`AuthConfig`、`DatabaseConfig`、`ReleaseConfig`、`RateLimitConfig`）。`LoadConfig()` 先加载 `.env` 文件（不覆盖已设环境变量），再从环境变量读取，最后校验必填项（`AdminToken`）。 |
+| `config/config.go` | 定义 `AppConfig` 全局配置结构体（含 `ServerConfig`、`AuthConfig`、`DatabaseConfig`、`ReleaseConfig`、`RateLimitConfig`、`EduAPIConfig`）。`LoadConfig()` 先加载 `.env` 文件（不覆盖已设环境变量），再从环境变量读取，最后校验必填项（`AdminToken`）。`Warnings()` 返回启动时要提示的配置问题。 |
 
 ### 模型层 (`internal/model/`)
 
@@ -128,7 +128,7 @@ Luminous/
 | 文件 | 说明 |
 |------|------|
 | `middleware/auth.go` | Bearer Token 鉴权。`crypto/subtle.ConstantTimeCompare` 防时序攻击。Token 未配置返回 503，无效返回 401。 |
-| `middleware/cors.go` | CORS 跨域。`Access-Control-Allow-Origin` 可配置，默认 `*`。OPTIONS 预检返回 204，缓存 24h。 |
+| `middleware/cors.go` | CORS 跨域。`Access-Control-Allow-Origin` 可配置，默认 `*`。允许 MCP 请求头。OPTIONS 预检返回 204，缓存 24h。 |
 | `middleware/ratelimit.go` | 令牌桶速率限制。每 IP 独立计数，速率和突发可配置（默认 10 req/s / 30）。后台协程清理过期记录，支持 `StopRateLimiter()` 优雅停止。设置 `X-RateLimit-Limit`、`X-RateLimit-Remaining`、`Retry-After` 响应头。 |
 | `middleware/request_id.go` | 请求链路追踪。优先使用 `X-Request-ID` 请求头（防注入清理：去非打印字符、限 64 字符），无则 `crypto/rand` 生成 16 位 hex。 |
 | `middleware/bodylimit.go` | 请求体大小限制。Admin 路由组使用 1MB 限制，防止大 JSON 攻击。 |
@@ -137,7 +137,8 @@ Luminous/
 
 | 文件 | 说明 |
 |------|------|
-| `internal/mcpserver/server.go` | 基于官方 Go SDK 的 Streamable HTTP MCP Server。挂载 `/mcp`，提供学校查询、课程、成绩、考试、校车和电费工具；教务请求按学校 `website` 动态代理。 |
+| `internal/mcpserver/server.go` | 基于官方 Go SDK 的 Streamable HTTP MCP Server。挂载 `/mcp`，公开提供学校和 App 信息工具，个人课程和考试工具按用户密钥的权限注册。 |
+| `internal/mcpserver/personal.go` | 解析用户密钥，向 EduApi 校验并读取已同步的个人数据。 |
 | `skill/skill.go` | `Tool` 接口定义（`Definition()` + `Execute()`）及 MCP 工具元数据类型：`ToolDef`、`InputSchema`、`PropertyDef`。 |
 | `skill/registry.go` | 线程安全的工具注册表。`Register()` 防重复、`Get()` 按名查找、`List()` 返回全部工具定义。 |
 | `httpclient/client.go` | 轻量 HTTP 客户端。支持可选 Bearer Token、可配置超时、context 控制。错误信息仅包含 HTTP 状态码，不泄露响应体。 |
@@ -171,6 +172,15 @@ Luminous/
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
 | `LUMINOUS_AUTH_ADMIN_TOKEN` | 无（**必填**） | 管理员 Bearer Token |
+
+### 个人 MCP 密钥配置
+
+| 环境变量 | 默认值 | 说明 |
+|----------|--------|------|
+| `LUMINOUS_EDUAPI_URL` | `""` | EduApi 地址，必须是 https，不带 `/v1` |
+| `LUMINOUS_INTERNAL_TOKEN` | `""` | 与 EduApi 相同的服务凭据，随机生成，至少 32 字符 |
+
+任一项缺失或不合格时，启动日志会给出警告，个人密钥请求返回 503，公开工具不受影响。
 
 ### 数据库配置
 
@@ -495,13 +505,24 @@ go fmt ./...
 
 ## MCP Server
 
-本项目通过 `GET/POST /mcp` 提供 MCP Streamable HTTP 服务，允许 Claude Code、Claude Desktop 等客户端调用学校发现和教务工具。
+本项目通过 `GET/POST /mcp` 提供 MCP Streamable HTTP 服务，允许 Claude Code、Claude Desktop 等客户端查询学校和 App 信息，并在用户授权后读取本人的课程和考试。
 
-设置 `LUMINOUS_MCP_TOKEN` 后，客户端必须发送对应的 `Authorization: Bearer ...`；不设置时端点不要求 Token。工具参数中的 `school_code` 决定要调用的学校，认证类工具另外接收教务系统 Cookie。
+不带 Token 时可用 `query_school`、`list_schools` 和 `get_app_info`。`list_schools` 返回 `{"schools": [...]}`。
+
+读取个人数据需要在光序 App 的「用户密钥」中创建 MCP 密钥，并以 `Authorization: Bearer lum_mcp_...` 发送。密钥有课程权限时提供 `get_course`，有考试权限时提供 `get_exam_arrangements`，两者都不接受参数，返回 App 最近一次同步的数据。工具不接收教务系统 Cookie 或学号。
+
+| 状态码 | 含义 |
+|--------|------|
+| 401 | 密钥无效、已撤销或已过期，或者 `lum_` 密钥的类型、格式不对（例如日历密钥） |
+| 413 | 请求体超过 1MB |
+| 429 | 请求过多，按 `Retry-After` 等待 |
+| 503 | 授权服务未配置或暂时不可用，密钥本身可能仍有效，可稍后重试 |
+
+`LUMINOUS_MCP_TOKEN` 已移除，不再保护 `/mcp`；仍设置时启动日志会警告。携带其他非 `lum_` 开头的旧 Token 按匿名访问处理。一次请求内访问授权服务和数据的总时限为 8 秒。
 
 ### 客户端配置
 
-服务启动后，将 `http://localhost:8080/mcp` 填入 MCP 客户端配置；示例见 `examples/mcp-config.example.json`。
+服务启动后，将 `http://localhost:8080/mcp` 填入 MCP 客户端配置；示例见 `examples/mcp-config.example.json`。只用公开工具时可去掉其中的 `headers`。
 
 ### 快速开始
 

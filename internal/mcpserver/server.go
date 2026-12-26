@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,63 +15,91 @@ import (
 	"luminous/internal/model"
 	"luminous/internal/repository"
 
-	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type Handler struct{ handler *mcp.StreamableHTTPHandler }
 
-func NewHandler(repo repository.SchoolRepository, release config.ReleaseConfig) http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "luminous-mcp-server", Version: "1.0.0"}, nil)
-	api := &API{repo: repo, client: &http.Client{Timeout: 30 * time.Second}, release: release}
+// requestBudget bounds all upstream calls made for one MCP request together. It
+// must stay below the HTTP server's WriteTimeout, or the error response is lost.
+const requestBudget = 8 * time.Second
 
-	mcp.AddTool(server, &mcp.Tool{Name: "query_school", Description: "根据学校代码查询学校详情。"}, api.querySchool)
-	mcp.AddTool(server, &mcp.Tool{Name: "list_schools", Description: "列出所有已启用的学校。"}, api.listSchools)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_app_info", Description: "获取最新的 App 版本信息和更新公告。"}, api.appInfo)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_course", Description: "获取学生课程表。"}, api.course)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_exam_arrangements", Description: "获取学生考试安排。"}, api.exam)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_scores", Description: "获取学生成绩列表。"}, api.scores)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_current_semester", Description: "获取当前学期信息。"}, api.currentSemester)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_bus", Description: "查询校车时刻表。"}, api.bus)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_electricity_balance", Description: "查询宿舍电费余额和本周用电量。"}, api.electricity)
+const maxRequestBody = 1 << 20 // 1 MB
 
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+func NewHandler(repo repository.SchoolRepository, release config.ReleaseConfig, eduAPI config.EduAPIConfig) http.Handler {
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return newHandler(repo, release, eduAPI, client, requestBudget)
 }
 
-func TokenMiddleware(token string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		const p = "Bearer "
-		got := c.GetHeader("Authorization")
-		if !strings.HasPrefix(got, p) || subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(got, p)), []byte(token)) != 1 {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "message": "unauthorized", "data": nil})
+func newHandler(repo repository.SchoolRepository, release config.ReleaseConfig, eduAPI config.EduAPIConfig, client *http.Client, budget time.Duration) http.Handler {
+	personal := &personalAPI{baseURL: strings.TrimRight(eduAPI.URL, "/"), serviceToken: eduAPI.InternalToken, client: client}
+	unavailable := eduAPI.Check()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline := time.Now().Add(budget)
+		var auth authorization
+		token, ok := personalToken(r.Header.Get("Authorization"))
+		if !ok {
+			unauthorized(w)
 			return
 		}
-		c.Next()
-	}
+		if token != "" {
+			if unavailable != nil {
+				http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			ctx, cancel := context.WithDeadline(r.Context(), deadline)
+			var err error
+			auth, err = personal.introspect(ctx, token)
+			cancel()
+			if err != nil {
+				writeAuthError(w, err)
+				return
+			}
+		}
+		server := mcp.NewServer(&mcp.Implementation{Name: "luminous-mcp-server", Version: "1.1.0"}, nil)
+		// The deadline goes on the tool context, not on the HTTP request: the SDK
+		// answers an expired request context with an empty response.
+		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				ctx, cancel := context.WithDeadline(ctx, deadline)
+				defer cancel()
+				return next(ctx, method, req)
+			}
+		})
+		api := &API{repo: repo, client: client, release: release}
+		mcp.AddTool(server, &mcp.Tool{Name: "query_school", Description: "查询学校详情。"}, api.querySchool)
+		mcp.AddTool(server, &mcp.Tool{Name: "list_schools", Description: "列出学校。"}, api.listSchools)
+		mcp.AddTool(server, &mcp.Tool{Name: "get_app_info", Description: "查询 App 版本。"}, api.appInfo)
+		for _, scope := range auth.Scopes {
+			resource, name := "", ""
+			switch scope {
+			case "courses:read":
+				resource = "courses"
+				name = "get_course"
+			case "exams:read":
+				resource = "exams"
+				name = "get_exam_arrangements"
+			}
+			if resource == "" {
+				continue
+			}
+			mcp.AddTool(server, &mcp.Tool{Name: name, Description: "读取当前用户已同步数据，结果包含同步时间。"}, func(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+				if len(args) > 0 {
+					return fail(errors.New("此工具不接受身份或 Cookie 参数"))
+				}
+				data, err := personal.read(ctx, resource, auth.Grant)
+				if err != nil {
+					return fail(err)
+				}
+				return result(data)
+			})
+		}
+		mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxRequestBody}).ServeHTTP(w, r)
+	})
 }
 
 type QuerySchoolArgs struct {
 	SchoolCode string `json:"school_code" jsonschema:"学校代码，例如 XAUAT"`
-}
-type CourseArgs struct {
-	SchoolCode string `json:"school_code" jsonschema:"学校代码"`
-	StudentID  string `json:"student_id" jsonschema:"学生学号"`
-	Cookie     string `json:"cookie" jsonschema:"教务系统认证 Cookie"`
-}
-type ExamArgs struct {
-	SchoolCode string `json:"school_code" jsonschema:"学校代码"`
-	Cookie     string `json:"cookie" jsonschema:"教务系统认证 Cookie"`
-	StudentID  string `json:"student_id,omitempty" jsonschema:"学生学号，可选"`
-}
-type ScoresArgs struct {
-	SchoolCode string `json:"school_code" jsonschema:"学校代码"`
-	StudentID  string `json:"student_id" jsonschema:"学生学号"`
-	Semester   string `json:"semester" jsonschema:"学期，如 2024-2025-2"`
-	Cookie     string `json:"cookie" jsonschema:"教务系统认证 Cookie"`
-}
-type SemesterArgs struct {
-	SchoolCode string `json:"school_code" jsonschema:"学校代码"`
-	Cookie     string `json:"cookie" jsonschema:"教务系统认证 Cookie"`
 }
 type BusArgs struct {
 	SchoolCode string `json:"school_code" jsonschema:"学校代码"`
@@ -129,7 +156,7 @@ func base(website string) (string, error) {
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }
-func (a *API) request(ctx context.Context, s *model.School, path string, q url.Values, cookie string) (any, error) {
+func (a *API) request(ctx context.Context, s *model.School, path string, q url.Values) (any, error) {
 	b, err := base(s.Website)
 	if err != nil {
 		return nil, err
@@ -142,10 +169,6 @@ func (a *API) request(ctx context.Context, s *model.School, path string, q url.V
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
-	}
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
-		req.Header.Set("xauat", cookie)
 	}
 	req.Header.Set("x-language", "zh-CN")
 	resp, err := a.client.Do(req)
@@ -189,7 +212,11 @@ func (a *API) listSchools(ctx context.Context, _ *mcp.CallToolRequest, _ struct{
 	if e != nil {
 		return fail(e)
 	}
-	return result(s)
+	if s == nil {
+		s = []*model.School{}
+	}
+	// structuredContent must be a JSON object in protocol 2025-06-18.
+	return result(map[string]any{"schools": s})
 }
 func (a *API) appInfo(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 	u := a.release.APIURL
@@ -211,54 +238,6 @@ func (a *API) appInfo(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (
 	}
 	return result(v)
 }
-func (a *API) course(ctx context.Context, _ *mcp.CallToolRequest, x *CourseArgs) (*mcp.CallToolResult, any, error) {
-	s, e := a.school(ctx, x.SchoolCode, "course_schedule")
-	if e != nil {
-		return fail(e)
-	}
-	v, e := a.request(ctx, s, "course", url.Values{"studentId": {x.StudentID}}, x.Cookie)
-	if e != nil {
-		return fail(e)
-	}
-	return result(v)
-}
-func (a *API) exam(ctx context.Context, _ *mcp.CallToolRequest, x *ExamArgs) (*mcp.CallToolResult, any, error) {
-	s, e := a.school(ctx, x.SchoolCode, "exam_schedule")
-	if e != nil {
-		return fail(e)
-	}
-	q := url.Values{}
-	if x.StudentID != "" {
-		q.Set("studentId", x.StudentID)
-	}
-	v, e := a.request(ctx, s, "exam", q, x.Cookie)
-	if e != nil {
-		return fail(e)
-	}
-	return result(v)
-}
-func (a *API) scores(ctx context.Context, _ *mcp.CallToolRequest, x *ScoresArgs) (*mcp.CallToolResult, any, error) {
-	s, e := a.school(ctx, x.SchoolCode, "grade_query")
-	if e != nil {
-		return fail(e)
-	}
-	v, e := a.request(ctx, s, "score", url.Values{"studentId": {x.StudentID}, "semester": {x.Semester}}, x.Cookie)
-	if e != nil {
-		return fail(e)
-	}
-	return result(v)
-}
-func (a *API) currentSemester(ctx context.Context, _ *mcp.CallToolRequest, x *SemesterArgs) (*mcp.CallToolResult, any, error) {
-	s, e := a.school(ctx, x.SchoolCode, "grade_query")
-	if e != nil {
-		return fail(e)
-	}
-	v, e := a.request(ctx, s, "score/ThisSemester", nil, x.Cookie)
-	if e != nil {
-		return fail(e)
-	}
-	return result(v)
-}
 func (a *API) bus(ctx context.Context, _ *mcp.CallToolRequest, x *BusArgs) (*mcp.CallToolResult, any, error) {
 	s, e := a.school(ctx, x.SchoolCode, "bus_schedule")
 	if e != nil {
@@ -273,7 +252,7 @@ func (a *API) bus(ctx context.Context, _ *mcp.CallToolRequest, x *BusArgs) (*mcp
 		x.Loc = "ALL"
 	}
 	q.Set("loc", x.Loc)
-	v, e := a.request(ctx, s, p, q, "")
+	v, e := a.request(ctx, s, p, q)
 	if e != nil {
 		return fail(e)
 	}
@@ -288,11 +267,11 @@ func (a *API) electricity(ctx context.Context, _ *mcp.CallToolRequest, x *Electr
 	if x.URL != "" {
 		q.Set("url", x.URL)
 	}
-	b, e := a.request(ctx, s, "electricity", q, "")
+	b, e := a.request(ctx, s, "electricity", q)
 	if e != nil {
 		return fail(e)
 	}
-	w, e := a.request(ctx, s, "electricity/WeeklyData", q, "")
+	w, e := a.request(ctx, s, "electricity/WeeklyData", q)
 	if e != nil {
 		return fail(e)
 	}
