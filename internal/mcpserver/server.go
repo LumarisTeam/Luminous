@@ -69,23 +69,15 @@ func newHandler(repo repository.SchoolRepository, tokens repository.ServiceToken
 		mcp.AddTool(server, &mcp.Tool{Name: "list_schools", Description: "列出学校。"}, api.listSchools)
 		mcp.AddTool(server, &mcp.Tool{Name: "get_app_info", Description: "查询 App 版本。"}, api.appInfo)
 		for _, scope := range auth.Scopes {
-			resource, name := "", ""
-			switch scope {
-			case "courses:read":
-				resource = "courses"
-				name = "get_course"
-			case "exams:read":
-				resource = "exams"
-				name = "get_exam_arrangements"
-			}
-			if resource == "" {
+			tool, known := personalTools[scope]
+			if !known {
 				continue
 			}
-			mcp.AddTool(server, &mcp.Tool{Name: name, Description: "读取当前用户已同步数据，结果包含同步时间。"}, func(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+			mcp.AddTool(server, &mcp.Tool{Name: tool.name, Description: tool.description + "返回光序最近一次同步的数据，syncedAt 是同步时间。"}, func(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 				if len(args) > 0 {
 					return fail(errors.New("此工具不接受身份或 Cookie 参数"))
 				}
-				data, err := personal.read(ctx, resource, auth.Grant)
+				data, err := personal.read(ctx, tool.resource, auth.Grant)
 				if err != nil {
 					return fail(err)
 				}
@@ -94,6 +86,16 @@ func newHandler(repo repository.SchoolRepository, tokens repository.ServiceToken
 		}
 		mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxRequestBody}).ServeHTTP(w, r)
 	})
+}
+
+// personalTools maps a scope granted to a key to the tool it unlocks. Scopes that
+// only widen the fields of another tool, such as exams.seat:read, have no entry.
+var personalTools = map[string]struct{ resource, name, description string }{
+	"courses:read":  {"courses", "get_course", "读取当前用户本学期的课程表，含上课周次、星期、节次、地点和教师。"},
+	"exams:read":    {"exams", "get_exam_arrangements", "读取当前用户的考试安排，含时间和地点。"},
+	"scores:read":   {"scores", "get_scores", "读取当前用户各学期的成绩、绩点和学分。isMinor 表示辅修。"},
+	"progress:read": {"progress", "get_study_progress", "读取当前用户的学业进度，即培养方案各模块要求、已修和在修的学分。"},
+	"program:read":  {"program", "get_training_program", "读取当前用户培养方案中的课程及建议修读学期。"},
 }
 
 type QuerySchoolArgs struct {

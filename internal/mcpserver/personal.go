@@ -36,7 +36,7 @@ type upstreamError struct {
 
 func (e *upstreamError) Error() string { return fmt.Sprintf("EduApi returned HTTP %d", e.status) }
 
-// personalKey is a personal MCP key: lum_mcp_<school code>.<id>.<secret>. The
+// personalKey is a user key: lum_key_<school code>.<id>.<secret>. The
 // code only selects the EduApi that verifies the key; it proves nothing itself.
 type personalKey struct{ token, school string }
 
@@ -47,7 +47,7 @@ type personalKey struct{ token, school string }
 func parsePersonalKey(header string) (personalKey, bool) {
 	fields := strings.Fields(header)
 	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") {
-		if rest, found := strings.CutPrefix(fields[1], "lum_mcp_"); found {
+		if rest, found := strings.CutPrefix(fields[1], "lum_key_"); found {
 			parts := strings.Split(rest, ".")
 			if len(parts) != 3 || !model.IsValidSchoolCode(parts[0]) || parts[1] == "" || parts[2] == "" {
 				return personalKey{}, false

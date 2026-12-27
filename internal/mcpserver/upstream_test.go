@@ -23,7 +23,7 @@ import (
 
 const (
 	testService = "01234567890123456789012345678901"
-	testKey     = "lum_mcp_XAUAT.id.user-secret"
+	testKey     = "lum_key_XAUAT.id.user-secret"
 	testGrant   = "lum_grant_secret"
 	listTools   = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
 	callExams   = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_exam_arrangements","arguments":{}}}`
@@ -123,21 +123,22 @@ func TestAuthorizationHeaderForms(t *testing.T) {
 		status         int
 		introspections int32
 	}{
-		{"Bearer lum_mcp_XAUAT.a.b", 200, 1},
-		{"bearer lum_mcp_XAUAT.a.b", 200, 1},
-		{"BEARER   lum_mcp_XAUAT.a.b  ", 200, 1},
-		{"Bearer\tlum_mcp_XAUAT.a.b", 200, 1},
+		{"Bearer lum_key_XAUAT.a.b", 200, 1},
+		{"bearer lum_key_XAUAT.a.b", 200, 1},
+		{"BEARER   lum_key_XAUAT.a.b  ", 200, 1},
+		{"Bearer\tlum_key_XAUAT.a.b", 200, 1},
+		{"Bearer lum_mcp_XAUAT.a.b", 401, 0},
 		{"Bearer lum_cal_a", 401, 0},
-		{"Bearer lum_mcp_a.b", 401, 0},
-		{"Bearer lum_mcp_xauat.a.b", 401, 0},
-		{"Bearer lum_mcp_XAUAT.a", 401, 0},
-		{"Bearer lum_mcp_XAUAT..b", 401, 0},
-		{"Bearer lum_mcp_XAUAT.a.b.c", 401, 0},
-		{"Bearer lum_mcp_.a.b", 401, 0},
+		{"Bearer lum_key_a.b", 401, 0},
+		{"Bearer lum_key_xauat.a.b", 401, 0},
+		{"Bearer lum_key_XAUAT.a", 401, 0},
+		{"Bearer lum_key_XAUAT..b", 401, 0},
+		{"Bearer lum_key_XAUAT.a.b.c", 401, 0},
+		{"Bearer lum_key_.a.b", 401, 0},
 		{"Bearer lum_session_a", 401, 0},
-		{"Bearer Bearer lum_mcp_XAUAT.a.b", 401, 0},
-		{"Basic lum_mcp_XAUAT.a.b", 401, 0},
-		{"lum_mcp_XAUAT.a.b", 401, 0},
+		{"Bearer Bearer lum_key_XAUAT.a.b", 401, 0},
+		{"Basic lum_key_XAUAT.a.b", 401, 0},
+		{"lum_key_XAUAT.a.b", 401, 0},
 		{"Bearer old-global-token", 200, 0},
 		{"Bearer", 200, 0},
 		{"", 200, 0},
@@ -149,7 +150,7 @@ func TestAuthorizationHeaderForms(t *testing.T) {
 				introspections.Add(1)
 				var body struct{ Token string }
 				json.NewDecoder(r.Body).Decode(&body)
-				if body.Token != "lum_mcp_XAUAT.a.b" {
+				if body.Token != "lum_key_XAUAT.a.b" {
 					t.Errorf("introspected token %q", body.Token)
 				}
 				io.WriteString(w, validAuth)
@@ -317,7 +318,7 @@ func TestKeysAreRoutedToTheirOwnSchool(t *testing.T) {
 			case "/v1/internal/mcp/introspect":
 				var body struct{ Token string }
 				json.NewDecoder(r.Body).Decode(&body)
-				if body.Token != "lum_mcp_"+code+".id.secret" {
+				if body.Token != "lum_key_"+code+".id.secret" {
 					t.Errorf("%s received the key %q", code, body.Token)
 				}
 				io.WriteString(w, `{"scopes":["exams:read"],"grant":"`+grant+`"}`)
@@ -341,7 +342,7 @@ func TestKeysAreRoutedToTheirOwnSchool(t *testing.T) {
 			count.Store(0)
 		}
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, mcpRequest(callExams, "Bearer lum_mcp_"+code+".id.secret"))
+		handler.ServeHTTP(w, mcpRequest(callExams, "Bearer lum_key_"+code+".id.secret"))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), code) {
 			t.Fatalf("%s: got %d %s", code, w.Code, w.Body)
 		}
@@ -388,6 +389,50 @@ func TestKeysOfUnusableSchoolsAreRejectedWithoutAnUpstreamCall(t *testing.T) {
 				t.Errorf("log %q, want %q", logs, tt.wantLog)
 			}
 			assertNoSecrets(t, logs.String()+w.Body.String())
+		})
+	}
+}
+
+func TestToolsFollowTheScopesOfTheKey(t *testing.T) {
+	tests := map[string]string{
+		"courses:read": "get_course", "exams:read": "get_exam_arrangements", "scores:read": "get_scores",
+		"progress:read": "get_study_progress", "program:read": "get_training_program",
+		"exams.seat:read": "", "calendar:read": "", "future:read": "",
+	}
+	for scope, tool := range tests {
+		t.Run(scope, func(t *testing.T) {
+			resource, _, _ := strings.Cut(scope, ":")
+			handler := upstreamHandler(t, requestBudget, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/internal/mcp/introspect":
+					io.WriteString(w, `{"scopes":["`+scope+`"],"grant":"`+testGrant+`"}`)
+				case "/v1/internal/me/" + resource:
+					io.WriteString(w, `{"syncedAt":"2026-12-26T00:00:00Z","data":["`+resource+`"]}`)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			})
+			call := func(body string) string {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, mcpRequest(body, "Bearer "+testKey))
+				if w.Code != 200 {
+					t.Fatalf("got %d %s", w.Code, w.Body)
+				}
+				return w.Body.String()
+			}
+			list := call(listTools)
+			for _, other := range tests {
+				if other != "" && strings.Contains(list, `"`+other+`"`) != (other == tool) {
+					t.Errorf("wrong visibility of %s in %s", other, list)
+				}
+			}
+			if tool == "" {
+				return
+			}
+			data := call(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":{}}}`)
+			if !strings.Contains(data, "syncedAt") || strings.Contains(data, `"isError":true`) {
+				t.Errorf("unexpected data %s", data)
+			}
 		})
 	}
 }

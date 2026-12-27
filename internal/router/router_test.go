@@ -50,7 +50,7 @@ func TestMCPAuthorizationThroughRouter(t *testing.T) {
 		{"trailing slash", "/mcp/", "", 200},
 		{"legacy global token", "/mcp", "Bearer old-global-token", 200},
 		{"calendar key", "/mcp", "Bearer lum_cal_a", 401},
-		{"malformed personal key", "/mcp", "bearer lum_mcp_a", 401},
+		{"malformed personal key", "/mcp", "bearer lum_key_a", 401},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

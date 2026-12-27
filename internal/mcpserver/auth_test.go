@@ -32,7 +32,7 @@ func TestPublicToolsExcludePersonalAndLegacyCookieTools(t *testing.T) {
 }
 func TestPersonalKeyFailsClosedWhenAuthorizationUnconfigured(t *testing.T) {
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{}`))
-	r.Header.Set("Authorization", "Bearer lum_mcp_XAUAT.id.secret")
+	r.Header.Set("Authorization", "Bearer lum_key_XAUAT.id.secret")
 	w := httptest.NewRecorder()
 	repo := schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: "https://eduapi.example", Enabled: true}}}
 	NewHandler(repo, schoolTokens{}, config.ReleaseConfig{}).ServeHTTP(w, r)
@@ -65,7 +65,7 @@ func TestMcpKeyScopesAndSeparateDownstreamGrant(t *testing.T) {
 	handler := newHandler(schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: upstream.URL, Enabled: true}}}, schoolTokens{"XAUAT": service}, config.ReleaseConfig{}, upstream.Client(), requestBudget)
 	call := func(body string) string {
 		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer lum_mcp_XAUAT.id.secret")
+		r.Header.Set("Authorization", "Bearer lum_key_XAUAT.id.secret")
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Accept", "application/json, text/event-stream")
 		w := httptest.NewRecorder()

@@ -177,7 +177,7 @@ Luminous/
 
 不需要环境变量。各学校 EduApi 的服务凭据保存在数据库的 `school_service_tokens` 表中，通过管理员接口设置，修改后下一次请求立即生效，无需重启。
 
-密钥格式为 `lum_mcp_<学校代码>.<id>.<secret>`。Luminous 按学校代码查学校表，把密钥交给该校 `website` 对应的 EduApi 校验。`website` 必须是 https，带不带 `/v1` 都可以。
+密钥格式为 `lum_key_<学校代码>.<id>.<secret>`。Luminous 按学校代码查学校表，把密钥交给该校 `website` 对应的 EduApi 校验。`website` 必须是 https，带不带 `/v1` 都可以。
 
 接入一所学校：
 
@@ -531,7 +531,17 @@ go fmt ./...
 
 不带 Token 时可用 `query_school`、`list_schools` 和 `get_app_info`。`list_schools` 返回 `{"schools": [...]}`。
 
-读取个人数据需要在光序 App 的「用户密钥」中创建 MCP 密钥，并以 `Authorization: Bearer lum_mcp_...` 发送。密钥有课程权限时提供 `get_course`，有考试权限时提供 `get_exam_arrangements`，两者都不接受参数，返回 App 最近一次同步的数据。工具不接收教务系统 Cookie 或学号。
+读取个人数据需要在光序 App 的「用户密钥」中创建密钥，并以 `Authorization: Bearer lum_key_<学校代码>.<id>.<secret>` 发送。能用哪些工具由创建时勾选的权限决定，在 App 中修改权限后立即生效：
+
+| 权限 | 工具 |
+|------|------|
+| `courses:read` | `get_course` |
+| `exams:read` | `get_exam_arrangements`，另有 `exams.seat:read` 时包含座位号 |
+| `scores:read` | `get_scores` |
+| `progress:read` | `get_study_progress`，另有 `scores:read` 时包含逐门课程的成绩 |
+| `program:read` | `get_training_program` |
+
+这些工具都不接受参数，返回 App 最近一次同步的数据，也不接收教务系统 Cookie 或学号。日历订阅密钥不能用于 MCP。
 
 | 状态码 | 含义 |
 |--------|------|
