@@ -92,7 +92,6 @@ if [[ ! -f .env ]]; then
   LUMINOUS_DATABASE_DSN=postgresql://user:pass@host:port/db   # 必需，缺失或连不上时进程直接退出
   LUMINOUS_AUTH_ADMIN_TOKEN=                                  # /api/v1/admin 的鉴权令牌
   LUMINOUS_SERVER_MODE=release
-  LUMINOUS_SCHOOL_TOKENS=XAUAT:                               # 学校代码:该校 EduApi 的 LUMINOUS_INTERNAL_TOKEN，多个用逗号分隔；缺失时个人密钥返回 503
 
 完整说明见仓库根目录的 .env.example。注意 .env 不要提交进 git（.dockerignore 已排除它）。
 ENV_HELP

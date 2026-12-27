@@ -10,7 +10,7 @@ import (
 )
 
 func TestPublicToolsExcludePersonalAndLegacyCookieTools(t *testing.T) {
-	handler := NewHandler(nil, config.ReleaseConfig{}, nil)
+	handler := NewHandler(nil, nil, config.ReleaseConfig{})
 	for _, token := range []string{"", "old-global-token"} {
 		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 		r.Header.Set("Content-Type", "application/json")
@@ -35,7 +35,7 @@ func TestPersonalKeyFailsClosedWhenAuthorizationUnconfigured(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer lum_mcp_XAUAT.id.secret")
 	w := httptest.NewRecorder()
 	repo := schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: "https://eduapi.example", Enabled: true}}}
-	NewHandler(repo, config.ReleaseConfig{}, nil).ServeHTTP(w, r)
+	NewHandler(repo, schoolTokens{}, config.ReleaseConfig{}).ServeHTTP(w, r)
 	if w.Code != 503 {
 		t.Fatalf("got %d", w.Code)
 	}
@@ -62,7 +62,7 @@ func TestMcpKeyScopesAndSeparateDownstreamGrant(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	handler := newHandler(schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: upstream.URL, Enabled: true}}}, config.ReleaseConfig{}, config.SchoolTokens{"XAUAT": service}, upstream.Client(), requestBudget)
+	handler := newHandler(schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: upstream.URL, Enabled: true}}}, schoolTokens{"XAUAT": service}, config.ReleaseConfig{}, upstream.Client(), requestBudget)
 	call := func(body string) string {
 		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer lum_mcp_XAUAT.id.secret")

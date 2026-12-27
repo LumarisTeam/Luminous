@@ -15,11 +15,12 @@ import (
 )
 
 type AdminHandler struct {
-	repo repository.SchoolRepository
+	repo   repository.SchoolRepository
+	tokens repository.ServiceTokenRepository
 }
 
-func NewAdminHandler(repo repository.SchoolRepository) *AdminHandler {
-	return &AdminHandler{repo: repo}
+func NewAdminHandler(repo repository.SchoolRepository, tokens repository.ServiceTokenRepository) *AdminHandler {
+	return &AdminHandler{repo: repo, tokens: tokens}
 }
 
 func (h *AdminHandler) AdminListSchools(c *gin.Context) {

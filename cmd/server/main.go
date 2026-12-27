@@ -46,9 +46,9 @@ func main() {
 	defer pgRepo.Close()
 
 	schoolHandler := handler.NewSchoolHandler(pgRepo)
-	adminHandler := handler.NewAdminHandler(pgRepo)
+	adminHandler := handler.NewAdminHandler(pgRepo, pgRepo)
 	appHandler := handler.NewAppHandler(cfg.Release)
-	mcpHandler := mcpserver.NewHandler(pgRepo, cfg.Release, cfg.SchoolTokens)
+	mcpHandler := mcpserver.NewHandler(pgRepo, pgRepo, cfg.Release)
 
 	r, err := router.SetupRouter(schoolHandler, adminHandler, appHandler,
 		cfg.Auth.AdminToken, cfg.Server.CORSOrigin,

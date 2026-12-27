@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 
-	"luminous/internal/config"
 	"luminous/internal/model"
 	"luminous/internal/repository"
 )
@@ -67,7 +66,7 @@ func parsePersonalKey(header string) (personalKey, bool) {
 // newPersonalAPI finds the EduApi of a school. The credential of one school is
 // never sent to another. An unknown school makes the key invalid; everything else
 // is a deployment problem, which leaves the key itself valid.
-func newPersonalAPI(ctx context.Context, repo repository.SchoolRepository, tokens config.SchoolTokens, client *http.Client, code string) (*personalAPI, error) {
+func newPersonalAPI(ctx context.Context, repo repository.SchoolRepository, tokens repository.ServiceTokenRepository, client *http.Client, code string) (*personalAPI, error) {
 	unavailable := func(reason string) error {
 		slog.Error("Personal MCP keys are unavailable for this school", "school", code, "reason", reason)
 		return errors.New(reason)
@@ -82,15 +81,18 @@ func newPersonalAPI(ctx context.Context, repo repository.SchoolRepository, token
 	if !school.Enabled {
 		return nil, unavailable("school is disabled")
 	}
-	token := tokens[code]
-	if token == "" {
-		return nil, unavailable("LUMINOUS_SCHOOL_TOKENS has no token for it")
+	service, err := tokens.FindServiceToken(ctx, code)
+	if errors.Is(err, repository.ErrTokenNotFound) {
+		return nil, unavailable("no service token is stored for it")
+	}
+	if err != nil {
+		return nil, unavailable("service token lookup failed: " + err.Error())
 	}
 	baseURL, err := base(school.Website)
 	if err != nil || !strings.HasPrefix(baseURL, "https://") {
 		return nil, unavailable("website is not an https URL")
 	}
-	return &personalAPI{school: code, baseURL: baseURL, serviceToken: token, client: client}, nil
+	return &personalAPI{school: code, baseURL: baseURL, serviceToken: service.Token, client: client}, nil
 }
 
 func unauthorized(w http.ResponseWriter) {
@@ -190,7 +192,7 @@ func (p *personalAPI) do(req *http.Request, limit int64, out any) error {
 	_ = body.Decode(&detail) // the code is optional; the status decides
 	switch {
 	case resp.StatusCode == http.StatusForbidden && detail.Error == "service_unauthorized":
-		slog.Error("EduApi rejected the service credential, check that its LUMINOUS_INTERNAL_TOKEN equals the token for this school in LUMINOUS_SCHOOL_TOKENS", "school", p.school, "path", req.URL.Path)
+		slog.Error("EduApi rejected the service credential, check that its LUMINOUS_INTERNAL_TOKEN equals the service token stored for this school", "school", p.school, "path", req.URL.Path)
 	case resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusConflict && detail.Error != "insufficient_scope":
 		slog.Warn("EduApi returned an unexpected status", "school", p.school, "path", req.URL.Path, "status", resp.StatusCode)
 	}

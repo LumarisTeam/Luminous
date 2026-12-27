@@ -26,12 +26,12 @@ const requestBudget = 8 * time.Second
 
 const maxRequestBody = 1 << 20 // 1 MB
 
-func NewHandler(repo repository.SchoolRepository, release config.ReleaseConfig, tokens config.SchoolTokens) http.Handler {
+func NewHandler(repo repository.SchoolRepository, tokens repository.ServiceTokenRepository, release config.ReleaseConfig) http.Handler {
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return newHandler(repo, release, tokens, client, requestBudget)
+	return newHandler(repo, tokens, release, client, requestBudget)
 }
 
-func newHandler(repo repository.SchoolRepository, release config.ReleaseConfig, tokens config.SchoolTokens, client *http.Client, budget time.Duration) http.Handler {
+func newHandler(repo repository.SchoolRepository, tokens repository.ServiceTokenRepository, release config.ReleaseConfig, client *http.Client, budget time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		deadline := time.Now().Add(budget)
 		var auth authorization

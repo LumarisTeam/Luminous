@@ -23,7 +23,7 @@ func setupAdminTest(t *testing.T) (*gin.Engine, *AdminHandler, repository.School
 		t.Fatal(err)
 	}
 
-	h := NewAdminHandler(repo)
+	h := NewAdminHandler(repo, nil)
 	r := gin.New()
 	r.POST("/api/v1/admin/schools", h.CreateSchool)
 	r.PUT("/api/v1/admin/schools/:code", h.UpdateSchool)

@@ -47,7 +47,7 @@ func upstreamHandler(t *testing.T, budget time.Duration, upstream http.HandlerFu
 	client := server.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return newHandler(schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: server.URL + "/v1", Enabled: true}}},
-		config.ReleaseConfig{}, config.SchoolTokens{"XAUAT": testService}, client, budget)
+		schoolTokens{"XAUAT": testService}, config.ReleaseConfig{}, client, budget)
 }
 
 func captureLogs(t *testing.T) *bytes.Buffer {
@@ -281,9 +281,26 @@ func (r schoolRepo) FindByCode(_ context.Context, code string) (*model.School, e
 	return nil, repository.ErrNotFound
 }
 
+type schoolTokens map[string]string
+
+func (s schoolTokens) FindServiceToken(_ context.Context, code string) (*model.ServiceToken, error) {
+	if s[code] == "" {
+		return nil, repository.ErrTokenNotFound
+	}
+	return &model.ServiceToken{Token: s[code]}, nil
+}
+
+func (schoolTokens) SetServiceToken(context.Context, string, string) (*model.ServiceToken, error) {
+	panic("not used by the MCP server")
+}
+
+func (schoolTokens) DeleteServiceToken(context.Context, string) error {
+	panic("not used by the MCP server")
+}
+
 // Each key, and each service credential, must reach only its own school.
 func TestKeysAreRoutedToTheirOwnSchool(t *testing.T) {
-	tokens := config.SchoolTokens{"XAUAT": strings.Repeat("x", 32), "NW-PU_1": strings.Repeat("n", 32)}
+	tokens := schoolTokens{"XAUAT": strings.Repeat("x", 32), "NW-PU_1": strings.Repeat("n", 32)}
 	var schools []*model.School
 	pool := x509.NewCertPool()
 	hits := map[string]*atomic.Int32{}
@@ -318,7 +335,7 @@ func TestKeysAreRoutedToTheirOwnSchool(t *testing.T) {
 		schools = append(schools, &model.School{Code: code, Website: server.URL + suffix, Enabled: true})
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
-	handler := newHandler(schoolRepo{schools: schools}, config.ReleaseConfig{}, tokens, client, requestBudget)
+	handler := newHandler(schoolRepo{schools: schools}, tokens, config.ReleaseConfig{}, client, requestBudget)
 	for code := range tokens {
 		for _, count := range hits {
 			count.Store(0)
@@ -340,17 +357,17 @@ func TestKeysOfUnusableSchoolsAreRejectedWithoutAnUpstreamCall(t *testing.T) {
 	school := func(website string, enabled bool) schoolRepo {
 		return schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: website, Enabled: enabled}}}
 	}
-	configured := config.SchoolTokens{"XAUAT": testService}
+	configured := schoolTokens{"XAUAT": testService}
 	tests := []struct {
 		name    string
 		repo    schoolRepo
-		tokens  config.SchoolTokens
+		tokens  schoolTokens
 		want    int
 		wantLog string
 	}{
 		{"unknown", schoolRepo{}, configured, 401, ""},
 		{"disabled", school("https://eduapi.example", false), configured, 503, "disabled"},
-		{"no token", school("https://eduapi.example", true), config.SchoolTokens{"NWPU": testService}, 503, "LUMINOUS_SCHOOL_TOKENS"},
+		{"no token", school("https://eduapi.example", true), schoolTokens{"NWPU": testService}, 503, "no service token"},
 		{"not https", school("http://eduapi.example/v1", true), configured, 503, "https"},
 		{"no website", school("", true), configured, 503, "https"},
 		{"database down", schoolRepo{err: errors.New("connection refused")}, configured, 503, "connection refused"},
@@ -363,7 +380,7 @@ func TestKeysOfUnusableSchoolsAreRejectedWithoutAnUpstreamCall(t *testing.T) {
 				return nil, errors.New("blocked")
 			})}
 			w := httptest.NewRecorder()
-			newHandler(tt.repo, config.ReleaseConfig{}, tt.tokens, client, requestBudget).ServeHTTP(w, mcpRequest(listTools, "Bearer "+testKey))
+			newHandler(tt.repo, tt.tokens, config.ReleaseConfig{}, client, requestBudget).ServeHTTP(w, mcpRequest(listTools, "Bearer "+testKey))
 			if w.Code != tt.want {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body, tt.want)
 			}
@@ -375,6 +392,34 @@ func TestKeysOfUnusableSchoolsAreRejectedWithoutAnUpstreamCall(t *testing.T) {
 	}
 }
 
+// A token stored while the server runs applies to the next request.
+func TestServiceTokenChangesApplyWithoutRestart(t *testing.T) {
+	captureLogs(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Luminous-Service") != testService {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":"service_unauthorized"}`)
+			return
+		}
+		io.WriteString(w, validAuth)
+	}))
+	defer server.Close()
+	tokens := schoolTokens{}
+	repo := schoolRepo{schools: []*model.School{{Code: "XAUAT", Website: server.URL, Enabled: true}}}
+	handler := newHandler(repo, tokens, config.ReleaseConfig{}, server.Client(), requestBudget)
+	for i, step := range []struct {
+		token string
+		want  int
+	}{{"", 503}, {strings.Repeat("o", 32), 503}, {testService, 200}, {"", 503}} {
+		tokens["XAUAT"] = step.token
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, mcpRequest(listTools, "Bearer "+testKey))
+		if w.Code != step.want {
+			t.Fatalf("step %d: got %d %s, want %d", i, w.Code, w.Body, step.want)
+		}
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -382,7 +427,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestListSchoolsReturnsAnObject(t *testing.T) {
 	for name, schools := range map[string][]*model.School{"schools": {{Code: "XAUAT"}}, "empty": nil} {
 		t.Run(name, func(t *testing.T) {
-			handler := NewHandler(schoolRepo{schools: schools}, config.ReleaseConfig{}, nil)
+			handler := NewHandler(schoolRepo{schools: schools}, nil, config.ReleaseConfig{})
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, mcpRequest(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_schools","arguments":{}}}`, ""))
 			var response struct {

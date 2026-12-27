@@ -91,6 +91,9 @@ func (r *PGSchoolRepository) autoMigrate(ctx context.Context) error {
 		}
 	}
 
+	if _, err := r.pool.Exec(ctx, serviceTokenSchema); err != nil {
+		return fmt.Errorf("migrate service tokens: %w", err)
+	}
 	return nil
 }
 

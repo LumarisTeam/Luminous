@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"luminous/internal/config"
@@ -41,7 +42,7 @@ func setupPGTest(t *testing.T) *PGSchoolRepository {
 		return nil
 	}
 
-	pool.Exec(ctx, "DROP TABLE IF EXISTS schools CASCADE")
+	pool.Exec(ctx, "DROP TABLE IF EXISTS school_service_tokens, schools CASCADE")
 
 	repo := &PGSchoolRepository{pool: pool}
 	if err := repo.autoMigrate(ctx); err != nil {
@@ -50,7 +51,7 @@ func setupPGTest(t *testing.T) *PGSchoolRepository {
 	}
 
 	t.Cleanup(func() {
-		pool.Exec(ctx, "DROP TABLE IF EXISTS schools CASCADE")
+		pool.Exec(ctx, "DROP TABLE IF EXISTS school_service_tokens, schools CASCADE")
 		pool.Close()
 	})
 
@@ -273,4 +274,63 @@ func TestPGEduSystemURLRoundTrip(t *testing.T) {
 			t.Fatalf("FindEnabled returned %q, want the updated value", s.EduSystemURL)
 		}
 	}
+}
+
+func TestPGServiceTokens(t *testing.T) {
+	repo := setupPGTest(t)
+	first, second := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	for _, code := range []string{"A", "B"} {
+		if err := repo.Create(testCtx, &model.School{Code: code, Name: code, Website: "https://a.edu", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(code, token string) {
+		t.Helper()
+		got, err := repo.FindServiceToken(testCtx, code)
+		if token == "" {
+			if !errors.Is(err, ErrTokenNotFound) {
+				t.Fatalf("%s: got %v, want ErrTokenNotFound", code, err)
+			}
+			return
+		}
+		if err != nil || got.Token != token || got.UpdatedAt.IsZero() {
+			t.Fatalf("%s: unexpected token or time, error %v", code, err)
+		}
+	}
+	set := func(code, token string, wantErr error) {
+		t.Helper()
+		if _, err := repo.SetServiceToken(testCtx, code, token); !errors.Is(err, wantErr) {
+			t.Fatalf("set %s: got %v, want %v", code, err, wantErr)
+		}
+	}
+
+	want("A", "")
+	set("MISSING", first, ErrNotFound)
+	set("A", first, nil)
+	set("A", first, nil)
+	set("B", first, ErrTokenInUse)
+	want("B", "")
+	set("A", second, nil)
+	want("A", second)
+	set("B", first, nil)
+
+	// Migrating again, as every start does, keeps the stored tokens.
+	if err := repo.autoMigrate(testCtx); err != nil {
+		t.Fatal(err)
+	}
+	want("A", second)
+
+	if err := repo.DeleteServiceToken(testCtx, "A"); err != nil {
+		t.Fatal(err)
+	}
+	want("A", "")
+	if err := repo.DeleteServiceToken(testCtx, "A"); !errors.Is(err, ErrTokenNotFound) {
+		t.Fatalf("got %v", err)
+	}
+
+	// A school created again under the same code must not inherit the old token.
+	if err := repo.Delete(testCtx, "B"); err != nil {
+		t.Fatal(err)
+	}
+	want("B", "")
 }

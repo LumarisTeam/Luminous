@@ -18,8 +18,8 @@ func testRouter(t *testing.T) http.Handler {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	t.Cleanup(middleware.StopRateLimiter)
-	r, err := SetupRouter(handler.NewSchoolHandler(nil), handler.NewAdminHandler(nil), handler.NewAppHandler(config.ReleaseConfig{}),
-		"admin", "", 100, 100, "", mcpserver.NewHandler(nil, config.ReleaseConfig{}, nil))
+	r, err := SetupRouter(handler.NewSchoolHandler(nil), handler.NewAdminHandler(nil, nil), handler.NewAppHandler(config.ReleaseConfig{}),
+		"admin", "", 100, 100, "", mcpserver.NewHandler(nil, nil, config.ReleaseConfig{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +93,17 @@ func TestMCPPreflightAllowsProtocolHeaders(t *testing.T) {
 	for _, name := range []string{"content-type", "authorization", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name", "last-event-id"} {
 		if !allowed[name] {
 			t.Errorf("preflight does not allow %s", name)
+		}
+	}
+}
+
+func TestServiceTokenRoutesRequireAdmin(t *testing.T) {
+	r := testRouter(t)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/admin/schools/XAUAT/service-token", nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: got %d, want 401", method, w.Code)
 		}
 	}
 }

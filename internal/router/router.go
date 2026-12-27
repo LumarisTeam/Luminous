@@ -67,6 +67,9 @@ func SetupRouter(
 		admin.POST("/schools", adminHandler.CreateSchool)
 		admin.PUT("/schools/:code", adminHandler.UpdateSchool)
 		admin.DELETE("/schools/:code", adminHandler.DeleteSchool)
+		admin.GET("/schools/:code/service-token", adminHandler.GetServiceToken)
+		admin.PUT("/schools/:code/service-token", adminHandler.SetServiceToken)
+		admin.DELETE("/schools/:code/service-token", adminHandler.DeleteServiceToken)
 	}
 
 	if mcpHandler != nil {

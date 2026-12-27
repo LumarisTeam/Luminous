@@ -175,19 +175,17 @@ Luminous/
 
 ### 个人 MCP 密钥配置
 
-| 环境变量 | 默认值 | 说明 |
-|----------|--------|------|
-| `LUMINOUS_SCHOOL_TOKENS` | `""` | 各学校 EduApi 的服务凭据，格式为 `学校代码:凭据`，用逗号分隔，例如 `XAUAT:<凭据>,NWPU:<凭据>`。凭据随机生成，至少 32 字符，不含逗号，每个学校单独一份 |
+不需要环境变量。各学校 EduApi 的服务凭据保存在数据库的 `school_service_tokens` 表中，通过管理员接口设置，修改后下一次请求立即生效，无需重启。
 
 密钥格式为 `lum_mcp_<学校代码>.<id>.<secret>`。Luminous 按学校代码查学校表，把密钥交给该校 `website` 对应的 EduApi 校验。`website` 必须是 https，带不带 `/v1` 都可以。
 
 接入一所学校：
 
-1. 部署该校的 EduApi，设置 `SCHOOL_CODE` 和 `LUMINOUS_INTERNAL_TOKEN`。
+1. 部署该校的 EduApi，设置 `SCHOOL_CODE` 和 `LUMINOUS_INTERNAL_TOKEN`（可用 `openssl rand -hex 32` 生成）。
 2. 在学校表中登记并启用，`website` 填该 EduApi 的公网地址。
-3. 在 `LUMINOUS_SCHOOL_TOKENS` 中加入 `<SCHOOL_CODE>:<该校的 LUMINOUS_INTERNAL_TOKEN>`，重启 Luminous。
+3. 把同一个凭据写入 Luminous，见[服务凭据](#服务凭据)。
 
-凭据缺失或不合格时，启动日志会给出警告。学校没有凭据、已停用或地址不是 https 时，该校的个人密钥请求返回 503，其他学校和公开工具不受影响。
+学校没有凭据、已停用或地址不是 https 时，该校的个人密钥请求返回 503，原因写入日志，其他学校和公开工具不受影响。
 
 ### 数据库配置
 
@@ -378,7 +376,10 @@ Authorization: Bearer <admin_token>
 | GET | `/api/v1/admin/schools` | 列出所有学校（含未启用），支持 `?page=1&page_size=50` |
 | POST | `/api/v1/admin/schools` | 新增学校（需 `Content-Type: application/json`） |
 | PUT | `/api/v1/admin/schools/:code` | 部分更新学校（需 `Content-Type: application/json`） |
-| DELETE | `/api/v1/admin/schools/:code` | 删除学校 |
+| DELETE | `/api/v1/admin/schools/:code` | 删除学校，同时删除它的服务凭据 |
+| GET | `/api/v1/admin/schools/:code/service-token` | 查看服务凭据是否已设置及更新时间，未设置返回 404 |
+| PUT | `/api/v1/admin/schools/:code/service-token` | 设置或更换服务凭据（需 `Content-Type: application/json`） |
+| DELETE | `/api/v1/admin/schools/:code/service-token` | 删除服务凭据，该校的个人密钥随即不可用 |
 
 **状态码：** 415 — Content-Type 非 `application/json`；409 — 重复 code；422 — 无效字段值。
 
@@ -410,6 +411,20 @@ curl -X PUT http://localhost:8080/api/v1/admin/schools/XAUAT \
 
 **字段说明：** `website` 是学校后端 API 地址（会被服务端代理抓取，故不允许私网地址）；`edu_system_url` 是学生登录教务系统的地址，用于客户端指引与 HTML 课表导入，**可选**，允许为空也允许校园网内网地址，为空时客户端回退到 `website`。
 
+#### 服务凭据
+
+```bash
+curl -X PUT http://localhost:8080/api/v1/admin/schools/XAUAT/service-token \
+  -H "Authorization: Bearer <admin_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"token": "<该校 EduApi 的 LUMINOUS_INTERNAL_TOKEN>"}'
+```
+
+凭据为 32 到 256 个可见 ASCII 字符，不含空格。每个学校必须不同，与其他学校重复时返回 409。任何接口都不会返回凭据原文。
+
+凭据在数据库中以明文保存，请限制数据库和备份的访问。只有凭据而没有用户密钥时，读不到任何个人数据。
+
+更换凭据时，EduApi 需要修改 `LUMINOUS_INTERNAL_TOKEN` 并重启。两边不一致期间，该校的个人密钥请求返回 503，用户密钥本身不受影响。
 
 ### 功能枚举 (Features)
 
@@ -525,7 +540,7 @@ go fmt ./...
 | 429 | 请求过多，按 `Retry-After` 等待 |
 | 503 | 该校的授权服务未配置、已停用或暂时不可用，密钥本身可能仍有效，可稍后重试 |
 
-`LUMINOUS_MCP_TOKEN` 已移除，不再保护 `/mcp`。`LUMINOUS_EDUAPI_URL` 和 `LUMINOUS_INTERNAL_TOKEN` 由学校表和 `LUMINOUS_SCHOOL_TOKENS` 取代。仍设置这三项时启动日志会警告。携带其他非 `lum_` 开头的旧 Token 按匿名访问处理。一次请求内访问授权服务和数据的总时限为 8 秒。
+`LUMINOUS_MCP_TOKEN` 已移除，不再保护 `/mcp`。`LUMINOUS_EDUAPI_URL`、`LUMINOUS_INTERNAL_TOKEN` 和 `LUMINOUS_SCHOOL_TOKENS` 由数据库中的学校表和服务凭据取代。仍设置这四项时启动日志会警告。携带其他非 `lum_` 开头的旧 Token 按匿名访问处理。一次请求内访问授权服务和数据的总时限为 8 秒。
 
 ### 客户端配置
 

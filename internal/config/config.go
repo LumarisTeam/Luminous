@@ -8,8 +8,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-
-	"luminous/internal/model"
 )
 
 type ServerConfig struct {
@@ -37,54 +35,14 @@ type ReleaseConfig struct {
 	ChannelID string
 }
 
-// SchoolTokens maps a school code to the service credential shared with that
-// school's EduApi. The address of the EduApi is the school's website.
-type SchoolTokens map[string]string
-
-const minSchoolTokenLength = 32
-
-// parseSchoolTokens reads "CODE:token,CODE:token". Unusable entries are skipped
-// and described by position, since any part of them may be a secret.
-func parseSchoolTokens(raw string) (SchoolTokens, []string) {
-	tokens := SchoolTokens{}
-	var problems []string
-	owners := map[string]string{}
-	for i, entry := range strings.Split(raw, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		code, token, found := strings.Cut(entry, ":")
-		code, token = strings.ToUpper(strings.TrimSpace(code)), strings.TrimSpace(token)
-		if !found || !model.IsValidSchoolCode(code) {
-			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS entry %d is ignored: want CODE:token", i+1))
-			continue
-		}
-		if len(token) < minSchoolTokenLength {
-			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS entry %d is ignored: the token must have at least %d characters", i+1, minSchoolTokenLength))
-			continue
-		}
-		if _, exists := tokens[code]; exists {
-			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS entry %d is ignored: %s is already configured", i+1, code))
-			continue
-		}
-		if owner, reused := owners[token]; reused {
-			problems = append(problems, fmt.Sprintf("LUMINOUS_SCHOOL_TOKENS uses the same token for %s and %s; give each school its own", owner, code))
-		}
-		owners[token] = code
-		tokens[code] = token
-	}
-	if len(tokens) == 0 {
-		problems = append(problems, "Personal MCP keys are unavailable: LUMINOUS_SCHOOL_TOKENS has no usable entry")
-	}
-	return tokens, problems
-}
+const serviceTokenHint = "store the token of each school with PUT /api/v1/admin/schools/:code/service-token"
 
 // removedSettings are ignored. An operator who still sets one is told what to do.
 var removedSettings = []struct{ name, hint string }{
 	{"LUMINOUS_MCP_TOKEN", "/mcp serves public tools without a token"},
 	{"LUMINOUS_EDUAPI_URL", "the address now comes from the website of each school"},
-	{"LUMINOUS_INTERNAL_TOKEN", "use LUMINOUS_SCHOOL_TOKENS with one token per school"},
+	{"LUMINOUS_INTERNAL_TOKEN", serviceTokenHint},
+	{"LUMINOUS_SCHOOL_TOKENS", serviceTokenHint},
 }
 
 type RateLimitConfig struct {
@@ -93,12 +51,11 @@ type RateLimitConfig struct {
 }
 
 type AppConfig struct {
-	Server       ServerConfig
-	Auth         AuthConfig
-	Database     DatabaseConfig
-	Release      ReleaseConfig
-	RateLimit    RateLimitConfig
-	SchoolTokens SchoolTokens
+	Server    ServerConfig
+	Auth      AuthConfig
+	Database  DatabaseConfig
+	Release   ReleaseConfig
+	RateLimit RateLimitConfig
 
 	warnings []string
 }
@@ -175,7 +132,7 @@ func LoadConfig() (*AppConfig, error) {
 		fileVals = make(map[string]string)
 	}
 
-	schoolTokens, warnings := parseSchoolTokens(getEnv(fileVals, "LUMINOUS_SCHOOL_TOKENS", ""))
+	var warnings []string
 	for _, setting := range removedSettings {
 		if getEnv(fileVals, setting.name, "") != "" {
 			warnings = append(warnings, setting.name+" is no longer supported and is ignored; "+setting.hint)
@@ -208,8 +165,7 @@ func LoadConfig() (*AppConfig, error) {
 			Rate:  getEnvInt(fileVals, "LUMINOUS_RATE_LIMIT_RATE", 10),
 			Burst: getEnvInt(fileVals, "LUMINOUS_RATE_LIMIT_BURST", 30),
 		},
-		SchoolTokens: schoolTokens,
-		warnings:     warnings,
+		warnings: warnings,
 	}
 
 	switch cfg.Server.Mode {
