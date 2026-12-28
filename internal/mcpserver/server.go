@@ -73,7 +73,7 @@ func newHandler(repo repository.SchoolRepository, tokens repository.ServiceToken
 			if !known {
 				continue
 			}
-			mcp.AddTool(server, &mcp.Tool{Name: tool.name, Description: tool.description + "返回光序最近一次同步的数据，syncedAt 是同步时间。"}, func(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+			mcp.AddTool(server, &mcp.Tool{Name: tool.name, Description: tool.description + "优先实时读取教务数据，失败时回退到最近一次保存的数据，syncedAt 是数据获取时间。"}, func(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 				if len(args) > 0 {
 					return fail(errors.New("此工具不接受身份或 Cookie 参数"))
 				}

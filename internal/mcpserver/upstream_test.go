@@ -181,7 +181,7 @@ func TestDataFailuresAreExplainedInTheToolResult(t *testing.T) {
 		{"revoked", 401, `{"error":"invalid_grant"}`, "授权已失效", ""},
 		{"scope", 403, `{"error":"insufficient_scope"}`, "没有读取该数据的权限", ""},
 		{"service credential", 403, `{"error":"service_unauthorized"}`, "暂时不可用", "LUMINOUS_INTERNAL_TOKEN"},
-		{"not synced", 409, `{"error":"sync_required"}`, "更新共享数据", ""},
+		{"not synced", 409, `{"error":"sync_required"}`, "重新登录", ""},
 		{"rate limited", 429, ``, "请求过于频繁", "status=429"},
 		{"server error", 500, ``, "暂时不可用", "status=500"},
 		{"bad JSON", 200, `[`, "暂时不可用", "invalid JSON"},

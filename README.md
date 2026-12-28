@@ -541,7 +541,7 @@ go fmt ./...
 | `progress:read` | `get_study_progress`，另有 `scores:read` 时包含逐门课程的成绩 |
 | `program:read` | `get_training_program` |
 
-这些工具都不接受参数，返回 App 最近一次同步的数据，也不接收教务系统 Cookie 或学号。日历订阅密钥不能用于 MCP。
+这些工具都不接受参数，优先使用 App 最近一次登录时保存的教务会话实时读取数据，失败时回退到最近一次保存的数据，也不接收教务系统 Cookie 或学号。日历订阅密钥不能用于 MCP。
 
 | 状态码 | 含义 |
 |--------|------|

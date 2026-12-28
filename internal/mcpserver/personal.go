@@ -159,7 +159,7 @@ func (p *personalAPI) read(ctx context.Context, resource, grant string) (map[str
 		case upstream.status == http.StatusForbidden && upstream.code == "insufficient_scope":
 			return nil, errors.New("此密钥没有读取该数据的权限")
 		case upstream.status == http.StatusConflict:
-			return nil, errors.New("没有可用的共享数据，请在光序更新共享数据后重试")
+			return nil, errors.New("暂时没有可用的教务数据，请在光序重新登录后重试")
 		case upstream.status == http.StatusTooManyRequests:
 			return nil, errors.New("请求过于频繁，请稍后重试")
 		}
