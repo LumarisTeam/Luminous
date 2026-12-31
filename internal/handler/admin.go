@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -95,6 +96,7 @@ func (h *AdminHandler) CreateSchool(c *gin.Context) {
 	}
 
 	school := &model.School{
+		Assistant:    req.Assistant,
 		Code:         req.Code,
 		Name:         req.Name,
 		Website:      req.Website,
@@ -145,6 +147,9 @@ func (h *AdminHandler) UpdateSchool(c *gin.Context) {
 		return
 	}
 
+	// JSON repository returns the published object. Validate a detached copy first.
+	updated := *existing
+	existing = &updated
 	if req.Name != nil {
 		existing.Name = *req.Name
 	}
@@ -154,6 +159,14 @@ func (h *AdminHandler) UpdateSchool(c *gin.Context) {
 			return
 		}
 		existing.Website = *req.Website
+	}
+	if req.Assistant != nil {
+		var next *model.Assistant
+		if json.Unmarshal(req.Assistant, &next) != nil {
+			response.Error(c, 400, "invalid assistant")
+			return
+		}
+		existing.Assistant = next
 	}
 	if req.EduSystemURL != nil {
 		if !model.IsValidEduSystemURL(*req.EduSystemURL) {

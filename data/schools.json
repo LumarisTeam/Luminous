@@ -16,6 +16,7 @@
   },
   "XAUAT": {
     "code": "XAUAT",
+    "assistant": {"enabled": false, "endpoint": "https://xauatapi.xauat.site/v1/assistant/chat", "protocol_version": 1},
     "name": "西安建筑科技大学",
     "website": "https://xauatapi.xauat.site/v1",
     "edu_system_url": "",

@@ -40,6 +40,7 @@ func (s *AdminUpdateSchoolSkill) Definition() skill.ToolDef {
 					Type:        "string",
 					Description: "新的网站地址（可选）",
 				},
+				"assistant": {Type: "object", Description: "开放校园助手 enabled、对话接口地址 endpoint、protocol_version 默认 1"},
 				"edu_system_url": {
 					Type:        "string",
 					Description: "新的教务系统地址（可选），即学生登录教务系统的网址，如 https://jwc.example.edu.cn。传空字符串可清除该地址",
@@ -89,6 +90,9 @@ func (s *AdminUpdateSchoolSkill) Execute(ctx context.Context, args map[string]an
 
 	// 与 website 不同，这里接受空字符串：清空教务系统地址是有效操作，
 	// 消费方会回退到 website。
+	if a, ok := args["assistant"]; ok {
+		reqBody["assistant"] = a
+	}
 	if v, ok := args["edu_system_url"]; ok && v != nil {
 		if s, ok := v.(string); ok {
 			reqBody["edu_system_url"] = s

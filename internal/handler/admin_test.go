@@ -194,3 +194,48 @@ func TestUpdateSchoolLeavesEduSystemURLAbsent(t *testing.T) {
 		t.Fatalf("omitted field must be preserved, got %q", got.EduSystemURL)
 	}
 }
+
+func TestAssistantLifecycle(t *testing.T) {
+	r, _, repo := setupAdminTest(t)
+	body := baseSchoolBody()
+	config := map[string]any{"enabled": true, "endpoint": "https://a.example/chat"}
+	body["assistant"] = config
+	if w := postSchool(t, r, body); w.Code != 201 {
+		t.Fatal(w.Body.String())
+	}
+	check := func(endpoint string, enabled bool) {
+		school, err := repo.FindByCode(context.Background(), "TEST")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := school.Assistant
+		if endpoint == "" {
+			if a != nil {
+				t.Fatal("not cleared")
+			}
+			return
+		}
+		if a == nil || a.Endpoint != endpoint || a.Enabled != enabled || a.ProtocolVersion != 1 {
+			t.Fatal("incorrect assistant")
+		}
+	}
+	check("https://a.example/chat", true)
+	for _, url := range []string{"http://a.example", "https://id@a.example", "https://a.example/?", "https://a.example/#"} {
+		config["endpoint"] = url
+		if w := putSchool(t, r, "TEST", map[string]any{"assistant": config}); w.Code != 400 {
+			t.Fatal(url)
+		}
+	}
+	config["endpoint"] = "https://b.example/dialog"
+	config["enabled"] = false
+	for _, update := range []map[string]any{{"assistant": config}, {"name": "Changed"}} {
+		if w := putSchool(t, r, "TEST", update); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+		check("https://b.example/dialog", false)
+	}
+	if w := putSchool(t, r, "TEST", map[string]any{"assistant": nil}); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	check("", false)
+}

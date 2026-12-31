@@ -1,9 +1,13 @@
 package model
 
 import (
+	"encoding/json"
+	"errors"
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -122,31 +126,64 @@ func isPrivateIP(host string) bool {
 }
 
 type School struct {
-	Code         string    `json:"code"`
-	Name         string    `json:"name"`
-	Website      string    `json:"website"`
-	EduSystemURL string    `json:"edu_system_url"`
-	Features     []Feature `json:"features"`
-	Enabled      bool      `json:"enabled"`
-	WeekStartDay int       `json:"week_start_day"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Assistant    *Assistant `json:"assistant,omitempty"`
+	Code         string     `json:"code"`
+	Name         string     `json:"name"`
+	Website      string     `json:"website"`
+	EduSystemURL string     `json:"edu_system_url"`
+	Features     []Feature  `json:"features"`
+	Enabled      bool       `json:"enabled"`
+	WeekStartDay int        `json:"week_start_day"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 type CreateSchoolRequest struct {
-	Code         string    `json:"code" binding:"required"`
-	Name         string    `json:"name" binding:"required"`
-	Website      string    `json:"website" binding:"required"`
-	EduSystemURL string    `json:"edu_system_url"`
-	Features     []Feature `json:"features" binding:"required"`
-	WeekStartDay int       `json:"week_start_day"`
+	Assistant    *Assistant `json:"assistant,omitempty"`
+	Code         string     `json:"code" binding:"required"`
+	Name         string     `json:"name" binding:"required"`
+	Website      string     `json:"website" binding:"required"`
+	EduSystemURL string     `json:"edu_system_url"`
+	Features     []Feature  `json:"features" binding:"required"`
+	WeekStartDay int        `json:"week_start_day"`
 }
 
 type UpdateSchoolRequest struct {
-	Name         *string    `json:"name"`
-	Website      *string    `json:"website"`
-	EduSystemURL *string    `json:"edu_system_url"`
-	Features     *[]Feature `json:"features"`
-	Enabled      *bool      `json:"enabled"`
-	WeekStartDay *int       `json:"week_start_day"`
+	Assistant    json.RawMessage `json:"assistant,omitempty"`
+	Name         *string         `json:"name"`
+	Website      *string         `json:"website"`
+	EduSystemURL *string         `json:"edu_system_url"`
+	Features     *[]Feature      `json:"features"`
+	Enabled      *bool           `json:"enabled"`
+	WeekStartDay *int            `json:"week_start_day"`
+}
+
+type Assistant struct {
+	Enabled         bool   `json:"enabled"`
+	Endpoint        string `json:"endpoint"`
+	ProtocolVersion int    `json:"protocol_version"`
+}
+
+// Validate at the JSON boundary so seed imports and admin writes agree.
+func (a *Assistant) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Enabled  *bool           `json:"enabled"`
+		Endpoint string          `json:"endpoint"`
+		Version  json.RawMessage `json:"protocol_version"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	u, err := url.Parse(raw.Endpoint)
+	if err != nil || raw.Enabled == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw.Endpoint, "?# \\") || strings.HasSuffix(u.Host, ":") || (raw.Version != nil && string(raw.Version) != "1") {
+		return errors.New("invalid assistant configuration")
+	}
+	if u.Port() != "" {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return errors.New("invalid assistant port")
+		}
+	}
+	*a = Assistant{Enabled: *raw.Enabled, Endpoint: raw.Endpoint, ProtocolVersion: 1}
+	return nil
 }

@@ -165,7 +165,11 @@ func (r *JSONSchoolRepository) Update(_ context.Context, school *model.School) e
 	school.CreatedAt = existing.CreatedAt
 	school.UpdatedAt = time.Now()
 	r.schools[school.Code] = school
-	return r.save()
+	if err := r.save(); err != nil {
+		r.schools[school.Code] = existing
+		return err
+	}
+	return nil
 }
 
 func (r *JSONSchoolRepository) Delete(_ context.Context, code string) error {

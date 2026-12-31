@@ -792,3 +792,8 @@ A:
 - 不要在 HTTP 错误信息中包含响应体
 - 使用环境变量注入 token，不要硬编码
 - 代码中已实现上述安全措施
+
+### 学校校园助手
+学校种子、管理员 POST / PUT 和公开列表与详情使用可选字段
+`"assistant":{"enabled":false,"endpoint":"https://xauatapi.xauat.site/v1/assistant/chat","protocol_version":1}`。
+开放校园助手由 enabled 控制，关闭保留对话接口地址。只接受完整 HTTPS 地址，无凭据、查询或片段。版本默认 1。PUT 省略保留，null 清空，对象整体替换。旧数据无入口。PostgreSQL 自动增加可空 JSONB 列，回滚可保留该列。此字段公开，禁止放密钥。

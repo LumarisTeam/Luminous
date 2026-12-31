@@ -334,3 +334,22 @@ func TestPGServiceTokens(t *testing.T) {
 	}
 	want("B", "")
 }
+
+func TestPGAssistantLifecycle(t *testing.T) {
+	r := setupPGTest(t)
+	ctx := context.Background()
+	s := &model.School{Code: "CHAT", Name: "Fixture", Enabled: true}
+	if err := r.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []*model.Assistant{nil, {Enabled: true, Endpoint: "https://edu.example/chat", ProtocolVersion: 1}, {Endpoint: "https://other.example/chat", ProtocolVersion: 1}, nil} {
+		s.Assistant = a
+		if err := r.Update(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.FindByCode(ctx, s.Code)
+		if err != nil || (got.Assistant == nil) != (a == nil) || (a != nil && *a != *got.Assistant) {
+			t.Fatal("assistant did not round trip", err)
+		}
+	}
+}
